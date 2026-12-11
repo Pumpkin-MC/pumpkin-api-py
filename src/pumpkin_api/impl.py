@@ -1,54 +1,67 @@
 # pumpkin-api-py: Pumpkin plugin API for Python
-# Copyright (C) 2024 alex
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import inspect
 import traceback
-from typing import Any, Callable, Dict, Optional, Type, TypedDict
+from typing import Awaitable, Callable, Dict, Optional, Type, TypedDict, TypeVar
 
-import wit_world
-import wit_world.exports
+import wit.exports.pumpkin.plugin_v0_2 as plugin_exports
 from componentize_py_types import Err
-from wit_world.exports import metadata
-from wit_world.imports import command, context, event, scheduler, server, text, world
+from wit.exports.pumpkin.plugin_v0_2.metadata import PluginMetadata
+from wit.imports.pumpkin.plugin_v0_2 import (
+    command,
+    context,
+    event,
+    gametest,
+    scheduler,
+    server,
+    text,
+    world,
+)
+
+import wit
+
+T = TypeVar("T")
+MaybeAwaitable = T | Awaitable[T]
 
 
 class AiGoal(TypedDict):
-    can_start: Callable[[server.Server, world.Entity], bool]
-    should_continue: Callable[[server.Server, world.Entity], bool]
-    start: Callable[[server.Server, world.Entity], None]
-    tick: Callable[[server.Server, world.Entity], None]
-    stop: Callable[[server.Server, world.Entity], None]
+    can_start: Callable[[server.Server, world.Entity], MaybeAwaitable[bool]]
+    should_continue: Callable[[server.Server, world.Entity], MaybeAwaitable[bool]]
+    start: Callable[[server.Server, world.Entity], MaybeAwaitable[None]]
+    tick: Callable[[server.Server, world.Entity], MaybeAwaitable[None]]
+    stop: Callable[[server.Server, world.Entity], MaybeAwaitable[None]]
 
+
+EventHandler = Callable[[server.Server, event.Event], MaybeAwaitable[None]]
+CommandHandler = Callable[
+    [command.CommandSender, server.Server, command.ConsumedArgs],
+    MaybeAwaitable[int],
+]
+CommandSuggestionHandler = Callable[
+    [command.CommandSender, server.Server, command.SuggestionRequest],
+    MaybeAwaitable[command.CommandSuggestions],
+]
+TaskHandler = Callable[[server.Server], MaybeAwaitable[None]]
+ChunkGenerator = Callable[
+    [world.GenerationPhase, world.ChunkBuffer],
+    MaybeAwaitable[None],
+]
 
 _PLUGIN_INSTANCE: Optional["Plugin"] = None
-_EVENT_HANDLERS: Dict[int, Callable[[server.Server, Any], Any]] = {}
-_COMMAND_HANDLERS: Dict[
-    int, Callable[[command.CommandSender, server.Server, command.ConsumedArgs], int]
-] = {}
-_COMMAND_SUGGESTION_HANDLERS: Dict[
-    int,
-    Callable[
-        [command.CommandSender, server.Server, command.SuggestionRequest],
-        command.CommandSuggestions,
-    ],
-] = {}
-_TASK_HANDLERS: Dict[int, Callable[[server.Server], None]] = {}
+_EVENT_HANDLERS: Dict[int, EventHandler] = {}
+_COMMAND_HANDLERS: Dict[int, CommandHandler] = {}
+_COMMAND_SUGGESTION_HANDLERS: Dict[int, CommandSuggestionHandler] = {}
+_TASK_HANDLERS: Dict[int, TaskHandler] = {}
 _AI_GOALS: Dict[int, AiGoal] = {}
-_GENERATORS: Dict[int, Callable[[world.GenerationPhase, world.ChunkBuffer], None]] = {}
+_GENERATORS: Dict[int, ChunkGenerator] = {}
 
 _NEXT_HANDLER_ID: int = 0
+
+
+async def _maybe_await(value: MaybeAwaitable[T]) -> T:
+    if inspect.isawaitable(value):
+        return await value
+    return value  # type: ignore[return-value]
 
 
 def _exception_message(exc: Exception) -> str:
@@ -85,18 +98,18 @@ class Plugin:
     def metadata(self) -> metadata.PluginMetadata:
         raise NotImplementedError
 
-    def on_load(self, ctx: context.Context) -> None:
+    def on_load(self, ctx: context.Context) -> MaybeAwaitable[None]:
         for event_type, handler, priority, blocking in self._pending_events:
             self.register_event(ctx, event_type, handler, priority, blocking)
 
-    def on_unload(self, ctx: context.Context) -> None:
+    def on_unload(self, ctx: context.Context) -> MaybeAwaitable[None]:
         pass
 
     def register_event(
         self,
         ctx: context.Context,
         event_type: event.EventType,
-        handler: Callable[[server.Server, Any], Any],
+        handler: EventHandler,
         priority=event.EventPriority.NORMAL,
         blocking=True,
     ):
@@ -104,41 +117,26 @@ class Plugin:
         _EVENT_HANDLERS[handler_id] = handler
         ctx.register_event(handler_id, event_type, priority, blocking)
 
-    def register_command_handler(
-        self,
-        handler: Callable[
-            [command.CommandSender, server.Server, command.ConsumedArgs], int
-        ],
-    ) -> int:
+    def register_command_handler(self, handler: CommandHandler) -> int:
         handler_id = _get_next_handler_id()
         _COMMAND_HANDLERS[handler_id] = handler
         return handler_id
 
     def register_command_suggestion_handler(
-        self,
-        handler: Callable[
-            [command.CommandSender, server.Server, command.SuggestionRequest],
-            command.CommandSuggestions,
-        ],
+        self, handler: CommandSuggestionHandler
     ) -> int:
         handler_id = _get_next_handler_id()
         _COMMAND_SUGGESTION_HANDLERS[handler_id] = handler
         return handler_id
 
-    def register_command(
+    async def register_command(
         self,
         ctx: context.Context,
         cmd: command.Command,
-        handler: Callable[
-            [command.CommandSender, server.Server, command.ConsumedArgs], int
-        ],
-        suggestion_handler: Callable[
-            [command.CommandSender, server.Server, command.SuggestionRequest],
-            command.CommandSuggestions,
-        ]
-        | None = None,
+        handler: CommandHandler,
+        suggestion_handler: Optional[CommandSuggestionHandler] = None,
         permission: str = "",
-        extra_nodes: list[command.CommandNode] | None = None,
+        extra_nodes: Optional[list[command.CommandNode]] = None,
     ):
         suggestion_id = None
         if suggestion_handler:
@@ -150,32 +148,25 @@ class Plugin:
                 node.execute_with_handler_id(handler_id)
                 if suggestion_id:
                     node.suggest_with_handler_id(suggestion_id)
-        ctx.register_command(cmd, permission)
+        await ctx.register_command(cmd, permission)
 
     def register_ai_goal(self, goal: AiGoal) -> int:
         goal_id = _get_next_handler_id()
         _AI_GOALS[goal_id] = goal
         return goal_id
 
-    def register_chunk_generator(
-        self, generator: Callable[[world.GenerationPhase, world.ChunkBuffer], None]
-    ) -> int:
+    def register_chunk_generator(self, generator: ChunkGenerator) -> int:
         generator_id = _get_next_handler_id()
         _GENERATORS[generator_id] = generator
         return generator_id
 
-    def schedule_delayed_task(
-        self, delay_ticks: int, handler: Callable[[server.Server], None]
-    ) -> int:
+    def schedule_delayed_task(self, delay_ticks: int, handler: TaskHandler) -> int:
         handler_id = _get_next_handler_id()
         _TASK_HANDLERS[handler_id] = handler
         return scheduler.schedule_delayed_task(handler_id, delay_ticks)
 
     def schedule_repeating_task(
-        self,
-        delay_ticks: int,
-        period_ticks: int,
-        handler: Callable[[server.Server], None],
+        self, delay_ticks: int, period_ticks: int, handler: TaskHandler
     ) -> int:
         handler_id = _get_next_handler_id()
         _TASK_HANDLERS[handler_id] = handler
@@ -187,13 +178,13 @@ class Plugin:
         priority=event.EventPriority.NORMAL,
         blocking=True,
     ):
-        def decorator(func):
+        def decorator(func: EventHandler) -> EventHandler:
             self._pending_events.append((event_type, func, priority, blocking))
             return func
 
         return decorator
 
-    def handle_ipc_message(self, sender: str, message: bytes) -> bytes:
+    def handle_ipc_message(self, sender: str, message: bytes) -> MaybeAwaitable[bytes]:
         raise NotImplementedError
 
 
@@ -202,42 +193,38 @@ def register_plugin(plugin_class: Type[Plugin]):
     _PLUGIN_INSTANCE = plugin_class()
 
 
-class WitWorldImpl(wit_world.WitWorld):
+@wit.guest
+class WitWorldImpl(wit.WorldExports):
     def init_plugin(self) -> None:
         pass
 
-    def on_load(self, context: context.Context) -> None:
+    async def on_load(self, context: context.Context) -> None:
         if _PLUGIN_INSTANCE:
             try:
                 # In WIT, on-load returns result<_, string>
                 # componentize-py handles this by expecting None or raising Err
-                _PLUGIN_INSTANCE.on_load(context)
+                await _maybe_await(_PLUGIN_INSTANCE.on_load(context))
             except Err as e:
                 raise Err(_exception_message(e))
             except Exception as e:
                 raise Err(_format_exception(e))
 
-    def on_unload(self, context: context.Context) -> None:
+    async def on_unload(self, context: context.Context) -> None:
         if _PLUGIN_INSTANCE:
             try:
-                _PLUGIN_INSTANCE.on_unload(context)
+                await _maybe_await(_PLUGIN_INSTANCE.on_unload(context))
             except Err as e:
                 raise Err(_exception_message(e))
             except Exception as e:
                 raise Err(_format_exception(e))
 
-    def handle_event(
+    async def handle_event(
         self, event_id: int, server: server.Server, event: event.Event
-    ) -> event.Event:
+    ):
         if event_id in _EVENT_HANDLERS:
-            # Pass the inner event data to the handler
-            result = _EVENT_HANDLERS[event_id](server, event.value)
-            # If the handler returns something, assume it's the updated event data
-            if result is not None:
-                event.value = result
-        return event
+            await _maybe_await(_EVENT_HANDLERS[event_id](server, event))
 
-    def handle_command(
+    async def handle_command(
         self,
         command_id: int,
         sender: command.CommandSender,
@@ -246,7 +233,9 @@ class WitWorldImpl(wit_world.WitWorld):
     ) -> int:
         if command_id in _COMMAND_HANDLERS:
             try:
-                return _COMMAND_HANDLERS[command_id](sender, server, args)
+                return await _maybe_await(
+                    _COMMAND_HANDLERS[command_id](sender, server, args)
+                )
             except Exception as e:
                 if hasattr(e, "value") and isinstance(
                     e.value,
@@ -272,7 +261,7 @@ class WitWorldImpl(wit_world.WitWorld):
             )
         )
 
-    def handle_command_suggestion(
+    async def handle_command_suggestion(
         self,
         handler_id: int,
         sender: command.CommandSender,
@@ -280,18 +269,22 @@ class WitWorldImpl(wit_world.WitWorld):
         request: command.SuggestionRequest,
     ) -> command.CommandSuggestions:
         if handler_id in _COMMAND_SUGGESTION_HANDLERS:
-            return _COMMAND_SUGGESTION_HANDLERS[handler_id](sender, server, request)
+            return await _maybe_await(
+                _COMMAND_SUGGESTION_HANDLERS[handler_id](sender, server, request)
+            )
 
         raise Exception(f"No suggestion handler registered for ID {handler_id}")
 
-    def handle_task(self, handler_id: int, server: server.Server) -> None:
+    async def handle_task(self, handler_id: int, server: server.Server) -> None:
         if handler_id in _TASK_HANDLERS:
-            _TASK_HANDLERS[handler_id](server)
+            await _maybe_await(_TASK_HANDLERS[handler_id](server))
 
-    def handle_ipc_message(self, sender: str, message: bytes) -> bytes:
+    async def handle_ipc_message(self, sender: str, message: bytes) -> bytes:
         if _PLUGIN_INSTANCE:
             try:
-                return _PLUGIN_INSTANCE.handle_ipc_message(sender, message)
+                return await _maybe_await(
+                    _PLUGIN_INSTANCE.handle_ipc_message(sender, message)
+                )
             except Err as e:
                 raise Err(_exception_message(e))
             except Exception as e:
@@ -299,57 +292,97 @@ class WitWorldImpl(wit_world.WitWorld):
 
         raise Err("Internal error: No plugin instance available?")
 
-    def handle_ai_goal_can_start(
+    async def handle_ai_goal_can_start(
         self, goal_id: int, server: server.Server, entity: world.Entity
     ) -> bool:
         if goal_id in _AI_GOALS:
-            return _AI_GOALS[goal_id]["can_start"](server, entity)
+            return await _maybe_await(_AI_GOALS[goal_id]["can_start"](server, entity))
 
         raise Exception(f"No AI goal registered for ID {goal_id}")
 
-    def handle_ai_goal_should_continue(
+    async def handle_ai_goal_should_continue(
         self, goal_id: int, server: server.Server, entity: world.Entity
     ) -> bool:
         if goal_id in _AI_GOALS:
-            return _AI_GOALS[goal_id]["should_continue"](server, entity)
+            return await _maybe_await(
+                _AI_GOALS[goal_id]["should_continue"](server, entity)
+            )
 
         raise Exception(f"No AI goal registered for ID {goal_id}")
 
-    def handle_ai_goal_start(
+    async def handle_ai_goal_start(
         self, goal_id: int, server: server.Server, entity: world.Entity
     ) -> None:
         if goal_id in _AI_GOALS:
-            _AI_GOALS[goal_id]["start"](server, entity)
+            await _maybe_await(_AI_GOALS[goal_id]["start"](server, entity))
             return
         raise Exception(f"No AI goal registered for ID {goal_id}")
 
-    def handle_ai_goal_tick(
+    async def handle_ai_goal_tick(
         self, goal_id: int, server: server.Server, entity: world.Entity
     ) -> None:
         if goal_id in _AI_GOALS:
-            _AI_GOALS[goal_id]["tick"](server, entity)
+            await _maybe_await(_AI_GOALS[goal_id]["tick"](server, entity))
             return
         raise Exception(f"No AI goal registered for ID {goal_id}")
 
-    def handle_ai_goal_stop(
+    async def handle_ai_goal_stop(
         self, goal_id: int, server: server.Server, entity: world.Entity
     ) -> None:
         if goal_id in _AI_GOALS:
-            _AI_GOALS[goal_id]["stop"](server, entity)
+            await _maybe_await(_AI_GOALS[goal_id]["stop"](server, entity))
             return
         raise Exception(f"No AI goal registered for ID {goal_id}")
 
-    def handle_generate_phase(
-        self, generator_id: int, phase: world.GenerationPhase, chunk: world.ChunkBuffer
+    async def handle_generate_phase(
+        self,
+        generator_id: int,
+        phase: world.GenerationPhase,
+        chunk: world.ChunkBuffer,
     ) -> None:
-        if generator_id in _AI_GOALS:
-            _GENERATORS[generator_id](phase, chunk)
+        if generator_id in _GENERATORS:
+            await _maybe_await(_GENERATORS[generator_id](phase, chunk))
             return
         raise Exception(f"No generator registered for ID {generator_id}")
 
 
-class MetadataImpl:
-    def get_metadata(self) -> metadata.PluginMetadata:
+@plugin_exports.metadata.guest
+class MetadataImpl(plugin_exports.Metadata):
+    def get_metadata(self) -> PluginMetadata:
         if _PLUGIN_INSTANCE:
             return _PLUGIN_INSTANCE.metadata()
-        return metadata.PluginMetadata("unknown", "0.0.0", [], "No metadata", [], [])
+        return PluginMetadata("unknown", "0.0.0", [], "No metadata", [], [])
+
+
+@plugin_exports.gametest_callbacks.guest
+class GametestCallbacksImpl(plugin_exports.GametestCallbacks):
+    async def invoke_async_test(
+        self,
+        callback: gametest.AsyncTestCallbackId,
+        test: gametest.Test,
+    ) -> None:
+        raise NotImplementedError
+
+    def invoke_block_predicate(
+        self,
+        callback: gametest.BlockPredicateCallbackId,
+        permutation: world.BlockState,
+    ) -> bool:
+        raise NotImplementedError
+
+    def invoke_entity_predicate(
+        self,
+        callback: gametest.EntityPredicateCallbackId,
+        entity: world.Entity,
+    ) -> bool:
+        raise NotImplementedError
+
+    def invoke_test(
+        self,
+        callback: gametest.TestCallbackId,
+        test: gametest.Test,
+    ) -> None:
+        raise NotImplementedError
+
+    def invoke_void(self, callback: gametest.VoidCallbackId) -> None:
+        raise NotImplementedError

@@ -25,7 +25,7 @@ class MyPlugin(Plugin):
             permissions=[],
         )
 
-    def on_load(self, ctx: context.Context) -> None:
+    async def on_load(self, ctx: context.Context) -> None:
         logging.log(logging.Level.INFO, "Python plugin loaded!")
 
         hello_permission = permission.Permission(
@@ -37,19 +37,23 @@ class MyPlugin(Plugin):
         ctx.register_permission(hello_permission)
 
         # Register an event handler
-        self.register_event(ctx, event.EventType.PLAYER_JOIN_EVENT, self.on_player_join)
+        self.register_event(ctx, event.EventType.PLAYER_JOIN, self.on_player_join)
 
         # Register a command
         cmd = command.Command(["hello"], "A simple hello command")
-        self.register_command(ctx, cmd, self.hello_command, "hello")
+        await self.register_command(ctx, cmd, self.hello_command, None, "hello")
 
-    def on_player_join(
-        self, srv: server.Server, evt: event.PlayerJoinEventData
-    ) -> event.PlayerJoinEventData:
-        logging.log(logging.Level.INFO, f"Player {evt.player.get_name()} joined!")
+    def on_player_join(self, srv: server.Server, evt: event.Event):
+        data = evt.get_player_join()
+
+        logging.log(
+            logging.Level.INFO,
+            f"Player {data.player.get_name()} joined!",
+        )
+
         # We can modify the join message
-        # evt.join_message = text.TextComponent_text("Welcome to the server!")
-        return evt
+        # data.join_message = text.TextComponent.text("Welcome to the server!")
+        # evt.set_player_join(data)
 
     def hello_command(
         self,

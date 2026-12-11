@@ -12,11 +12,11 @@ class CustomBuildHook(BuildHookInterface):
             rmtree(bindings_out_path)
 
         componentize_py.generate_bindings(
-            wit_path=[path.join(self.root, "wit", "v0.1")],
+            wit_path=[path.join(self.root, "wit", "v0.2")],
             worlds=[],
             features=[],
             all_features=False,
-            world_module="wit_world",
+            bindings_module="wit",
             output_dir=bindings_out_path,
             import_interface_names=[],
             export_interface_names=[],

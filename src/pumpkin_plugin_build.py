@@ -1,4 +1,5 @@
 import argparse
+import importlib.util
 import os
 import tempfile
 
@@ -30,12 +31,10 @@ def main():
     )
     args = parser.parse_args()
 
-    import pumpkin_api
-
-    pkg_dir = os.path.dirname(pumpkin_api.__file__)
+    pkg_dir = os.path.dirname(importlib.util.find_spec("pumpkin_api").origin)
     # In source checkout, they are in wit_files/repo/...
     # In installed package, they are directly in wit_files/
-    wit_dir = os.path.join(pkg_dir, "..", "..", "wit", "v0.1")
+    wit_dir = os.path.join(pkg_dir, "..", "..", "wit", "v0.2")
     if not os.path.exists(wit_dir):
         wit_dir = os.path.join(pkg_dir, "wit")
 
@@ -51,7 +50,7 @@ def main():
             worlds=[],
             features=[],
             all_features=False,
-            world_module="wit_world",
+            bindings_module="wit",
             python_path=[".", pkg_parent_dir, wrapper_dir],
             module_worlds=[],
             app_name=wrapper_module,
