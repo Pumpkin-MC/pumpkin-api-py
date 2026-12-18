@@ -57,6 +57,12 @@ def _build_entrypoint_wrapper(app_module: str, wrapper_dir: str, metadata=None) 
                 "from pumpkin_api.simple import register_script\n"
                 f"register_script(_app, {metadata!r})\n"
             )
+        else:
+            wrapper_file.write(
+                "from pumpkin_api import impl as _impl\n"
+                "if _impl._PLUGIN_INSTANCE is None:\n"
+                "    raise RuntimeError('no metadata.yml was found and the module did not call register_plugin')\n"
+            )
     return wrapper_name
 
 
