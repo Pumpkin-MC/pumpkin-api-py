@@ -86,6 +86,8 @@ class ScriptTests(unittest.IsolatedAsyncioTestCase):
     async def test_arguments_and_player_sender(self):
         called = []
         async def greet(sender: api.Player, count: int, target: api.Player):
+            self.assertIs(sender.server, target.server)
+            self.assertIsInstance(sender.server, api.Server)
             called.append((sender.name, count, target.name))
             return 3
         def load():
@@ -121,6 +123,7 @@ class ScriptTests(unittest.IsolatedAsyncioTestCase):
         raw_event = Mock(get_player_join=Mock(return_value=data))
         def on_player_join(evt):
             self.assertEqual(evt.player.name, "Alice")
+            self.assertIs(evt.player.server, evt.server)
             evt.join_message = "Welcome"
             evt.cancel()
         def load():

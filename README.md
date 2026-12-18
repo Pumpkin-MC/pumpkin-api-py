@@ -49,7 +49,7 @@ Register commands and listeners in `on_load`. Function names are used when
 possible; `register_command("pythonhelp", hello)` overrides the name, and
 `listen(EventType.PLAYER_JOIN, welcome)` overrides event inference.
 Commands accept a first sender parameter (or no parameters).
-Annotate the sender as `Player` to require a player. Annotate subsequent
+Annotate the sender as `Player` to require a player. Access the server through `player.server` on players received from callbacks or server lookups. Annotate subsequent
 parameters with `str`, `int`, `float`, `bool` or `Player` for native command
 arguments. Strings are quotable, integers are signed 32-bit, and Player
 arguments require exactly one resolved player.

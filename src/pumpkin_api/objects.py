@@ -63,8 +63,9 @@ def _uuid(value):
 
 
 class Player:
-    def __init__(self, raw):
+    def __init__(self, raw, server=None):
         self.raw = raw
+        self.server = server
 
     @property
     def name(self):
@@ -505,7 +506,8 @@ class Sender:
 
     @property
     def player(self):
-        return _optional(Player, self.raw.as_player())
+        value = self.raw.as_player()
+        return Player(value, self.server) if value is not None else None
 
     @property
     def is_player(self):
@@ -521,7 +523,7 @@ class Server:
 
     @property
     def players(self):
-        return [Player(value) for value in self.raw.get_all_players()]
+        return [Player(value, self) for value in self.raw.get_all_players()]
 
     @property
     def player_count(self):
@@ -540,10 +542,12 @@ class Server:
         return self.raw.get_mspt()
 
     def player(self, name):
-        return _optional(Player, self.raw.get_player_by_name(name))
+        value = self.raw.get_player_by_name(name)
+        return Player(value, self) if value is not None else None
 
     def player_by_uuid(self, value):
-        return _optional(Player, self.raw.get_player_by_uuid(_uuid(value)))
+        player = self.raw.get_player_by_uuid(_uuid(value))
+        return Player(player, self) if player is not None else None
 
     def world(self, name):
         return _optional(World, self.raw.get_world_by_name(name))

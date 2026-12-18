@@ -44,15 +44,12 @@ def sethome(player: Player):
     player.send_message("Home saved!")
 
 
-async def home(sender):
-    player = sender.player
-    if player is None:
-        return 0
+async def home(player: Player):
     saved = homes.get(player.uuid)
     if saved is None:
         player.send_message("Set a home first.")
         return 0
-    destination = sender.server.world(saved["world"])
+    destination = player.server.world(saved["world"])
     if destination is None:
         player.send_message("Your home world is unavailable.", color="red")
         return 0

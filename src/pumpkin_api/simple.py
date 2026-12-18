@@ -85,7 +85,7 @@ class Event:
             raise AttributeError(name)
         if self._closed:
             raise RuntimeError("event callback has already finished")
-        return _wrap(getattr(self._data, name))
+        return _wrap(getattr(self._data, name), self._server)
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
@@ -116,9 +116,9 @@ class Event:
             self._closed = True
 
 
-def _wrap(value):
+def _wrap(value, server):
     if isinstance(value, player.Player):
-        return Player(value)
+        return Player(value, server)
     if isinstance(value, world.World):
         return World(value)
     if isinstance(value, world.Entity):
@@ -134,7 +134,7 @@ def _wrap(value):
     if isinstance(value, inventory.PlayerInventory):
         return PlayerInventory(value)
     if isinstance(value, list):
-        return [_wrap(item) for item in value]
+        return [_wrap(item, server) for item in value]
     return value
 
 
@@ -157,7 +157,7 @@ _ARGUMENT_TYPES = {
 }
 
 
-def _argument_value(args, name, annotation):
+def _argument_value(args, name, annotation, server):
     value = args.get_value(name)
     if annotation is str and isinstance(value, command.Arg_Simple):
         return value.value
@@ -171,7 +171,7 @@ def _argument_value(args, name, annotation):
             return number.value
     if annotation is Player and isinstance(value, command.Arg_Players):
         if len(value.value) == 1:
-            return Player(value.value[0])
+            return Player(value.value[0], server)
         raise Err(command.CommandError_CommandFailed(message("Select exactly one player.")))
     raise Err(command.CommandError_InvalidConsumption(name))
 
@@ -392,14 +392,15 @@ class ScriptPlugin(impl.Plugin):
         accepts_sender, player_only, arguments = signature
 
         async def handle(raw_sender, raw_server, args):
-            sender = Sender(raw_sender, Server(raw_server))
+            server = Server(raw_server)
+            sender = Sender(raw_sender, server)
             if player_only:
                 target = sender.player
                 if target is None:
                     raise Err(command.CommandError_CommandFailed(message("Only players can use this command.")))
                 sender = target
             values = [sender] if accepts_sender else []
-            values.extend(_argument_value(args, name, annotation) for name, annotation in arguments)
+            values.extend(_argument_value(args, name, annotation, server) for name, annotation in arguments)
             result = await impl._maybe_await(callback(*values))
             if result is None:
                 return 1
