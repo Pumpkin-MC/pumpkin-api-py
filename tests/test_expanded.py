@@ -134,7 +134,7 @@ class ObjectTests(unittest.IsolatedAsyncioTestCase):
                 constructor.assert_called_once_with(api.Screen.GENERIC_9X1, component)
                 with self.assertRaises(IndexError):
                     await menu.set(9, item)
-                await menu.allow_items()
+                await menu.lock()
                 menu.raw.set_allow_grab_items.assert_awaited_once_with(False)
                 menu.raw.set_allow_put_items.assert_awaited_once_with(False)
 

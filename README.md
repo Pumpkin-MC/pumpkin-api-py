@@ -104,7 +104,7 @@ async def menu(player: Player):
     diamond = Item("diamond")
     await diamond.rename("Example item")
     await shop.set(13, diamond)
-    await shop.allow_items()
+    await shop.lock()
     await player.open_menu(shop)
 ```
 
@@ -331,7 +331,7 @@ async def menu(player: Player):
     reward = await Item.create("diamond", 3, name="Reward",
                                lore=["A shiny reward"], glint=True)
     await shop.set(13, reward)
-    await shop.allow_items()
+    await shop.lock()
     await shop.open(player)
 ```
 

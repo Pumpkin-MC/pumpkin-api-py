@@ -75,7 +75,7 @@ async def menu(player: Player):
     await shop.fill(filler)
     diamond = await Item.create("diamond", name="Example item", lore=["Hello from Python!"], glint=True)
     await shop.set(13, diamond)
-    await shop.allow_items()
+    await shop.lock()
     await shop.open(player)
 
 

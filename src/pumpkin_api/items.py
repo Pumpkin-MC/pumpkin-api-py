@@ -274,9 +274,12 @@ class Menu:
     async def clear(self):
         await self.raw.clear_items()
 
-    async def allow_items(self, *, take=False, put=False):
+    async def allow_items(self, *, take=True, put=True):
         await self.raw.set_allow_grab_items(take)
         await self.raw.set_allow_put_items(put)
+
+    async def lock(self):
+        await self.allow_items(take=False, put=False)
 
     async def open(self, player):
         await player.open_menu(self)
