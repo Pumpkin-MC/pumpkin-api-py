@@ -139,6 +139,26 @@ class ScriptTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(data.join_message, replacement)
         self.assertTrue(data.cancelled)
 
+    async def test_event_list_mutations_write_back_once(self):
+        original, added, extra = (Mock(spec=player.Player) for _ in range(3))
+        data = event.PlayerChatEvent(Mock(spec=player.Player), "Hello", [original], None, False)
+        raw_event = Mock(get_player_chat=Mock(return_value=data))
+
+        async def on_player_chat(evt):
+            recipients = evt.recipients
+            self.assertIs(recipients[0].raw, original)
+            recipients.append(api.Player(added))
+            self.assertEqual([p.raw for p in evt.recipients], [original, added])
+            evt.recipients += [api.Player(extra)]
+            del recipients[0]
+            raw_event.set_player_chat.assert_not_called()
+
+        plugin = self.plugin(on_load=lambda: api.listen(on_player_chat))
+        await plugin.on_load(Mock())
+        await next(iter(impl._EVENT_HANDLERS.values()))(Mock(), raw_event)
+        raw_event.set_player_chat.assert_called_once_with(data)
+        self.assertEqual(data.recipients, [added, extra])
+
     async def test_nonblocking_event_cannot_modify(self):
         raw_event = Mock(get_player_join=Mock(return_value=event.PlayerJoinEvent(
             Mock(spec=player.Player), Mock(spec=text.TextComponent), False
@@ -152,14 +172,46 @@ class ScriptTests(unittest.IsolatedAsyncioTestCase):
             await handler(Mock(), raw_event)
         raw_event.set_player_join.assert_not_called()
 
+    async def test_nonblocking_event_cannot_modify_a_list(self):
+        data = event.PlayerCommandSendEvent(Mock(spec=player.Player), ["home"])
+        raw_event = Mock(get_player_command_send=Mock(return_value=data))
+
+        def on_player_command_send(evt):
+            evt.commands.clear()
+
+        plugin = self.plugin(on_load=lambda: api.listen(on_player_command_send, blocking=False))
+        await plugin.on_load(Mock())
+        with self.assertRaisesRegex(RuntimeError, "non-blocking listeners cannot modify events"):
+            await next(iter(impl._EVENT_HANDLERS.values()))(Mock(), raw_event)
+        raw_event.set_player_command_send.assert_not_called()
+        self.assertEqual(data.commands, ["home"])
+
+    async def test_failing_listener_discards_list_mutations(self):
+        data = event.PlayerCommandSendEvent(Mock(spec=player.Player), ["home"])
+        raw_event = Mock(get_player_command_send=Mock(return_value=data))
+
+        def on_player_command_send(evt):
+            evt.commands.clear()
+            raise ValueError("failed")
+
+        plugin = self.plugin(on_load=lambda: api.listen(on_player_command_send))
+        await plugin.on_load(Mock())
+        with self.assertRaisesRegex(ValueError, "failed"):
+            await next(iter(impl._EVENT_HANDLERS.values()))(Mock(), raw_event)
+        raw_event.set_player_command_send.assert_not_called()
+        self.assertEqual(data.commands, ["home"])
+
     async def test_read_only_listener_avoids_writeback(self):
-        raw_event = Mock(get_player_join=Mock(return_value=event.PlayerJoinEvent(
-            Mock(spec=player.Player), Mock(spec=text.TextComponent), False
-        )))
-        plugin = self.plugin(on_load=lambda: api.listen(event.EventType.PLAYER_JOIN, lambda evt: None))
+        data = event.PlayerCommandSendEvent(Mock(spec=player.Player), ["home"])
+        raw_event = Mock(get_player_command_send=Mock(return_value=data))
+
+        def on_player_command_send(evt):
+            self.assertEqual(evt.commands, ["home"])
+
+        plugin = self.plugin(on_load=lambda: api.listen(on_player_command_send))
         await plugin.on_load(Mock())
         await next(iter(impl._EVENT_HANDLERS.values()))(Mock(), raw_event)
-        raw_event.set_player_join.assert_not_called()
+        raw_event.set_player_command_send.assert_not_called()
 
     async def test_tasks_cleanup_and_cancel(self):
         self.plugin()

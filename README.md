@@ -83,12 +83,13 @@ to the sender and log the Python traceback on the server.
 
 Listeners receive a Python view over the selected event data. Assign fields
 directly to change them; `event.cancel()` sets the cancellation flag on
-cancellable events. Blocking listeners commit changes when they return.
-Nonblocking listeners cannot modify the event. For list fields, assign the
-updated list back to the field. The event and its owned resources should not
-be retained after the callback. For complex event records or WIT variants,
-use the underlying binding through `event.raw` and manage the changes
-yourself instead of mixing raw and high-level event mutations.
+cancellable events. Blocking listeners commit changes when they return,
+including in-place list edits like `event.commands.clear()` in a
+`player_command_send` listener. Pumpkin determines which field changes take
+effect. Nonblocking listeners cannot modify the event. The event and its
+owned resources should not be retained after the callback. For complex event
+records or WIT variants, use the underlying binding through `event.raw` and
+manage the changes yourself instead of mixing raw and high-level event mutations.
 
 `later(ticks, callback)` and `repeat(ticks, callback, delay=0)` return a
 cancelable task. The callback accepts either no arguments or a `Server`.

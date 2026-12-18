@@ -74,7 +74,7 @@ class Context:
 
 
 class Event:
-    """View of a single event record. Assignments are committed by the listener."""
+    """View of a single event record. Changes are committed by the listener."""
     def __init__(self, raw, server, kind, blocking):
         self._raw = raw
         self._server = server
@@ -83,6 +83,7 @@ class Event:
         self._setter = getattr(raw, "set_" + kind.name.lower())
         self._data = getter()
         self._fields = get_type_hints(type(self._data))
+        self._lists = {}
         self._dirty = False
         self._closed = False
 
@@ -100,7 +101,12 @@ class Event:
             raise AttributeError(name)
         if self._closed:
             raise RuntimeError("event callback has already finished")
-        return _wrap(getattr(self._data, name), self._server)
+        if name in self._lists:
+            return self._lists[name]
+        value = _wrap(getattr(self._data, name), self._server)
+        if isinstance(value, list):
+            self._lists[name] = value
+        return value
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
@@ -118,6 +124,8 @@ class Event:
         ):
             value = message(value)
         setattr(self._data, name, _unwrap(value))
+        if self._lists.get(name) is not value:
+            self._lists.pop(name, None)
         self._dirty = True
 
     def cancel(self):
@@ -125,9 +133,19 @@ class Event:
 
     def _finish(self, *, commit):
         try:
-            if self._dirty and commit:
+            if not commit:
+                return
+            for name, value in self._lists.items():
+                raw = _unwrap(value)
+                if raw != getattr(self._data, name):
+                    if not self._blocking:
+                        raise RuntimeError("non-blocking listeners cannot modify events")
+                    setattr(self._data, name, raw)
+                    self._dirty = True
+            if self._dirty:
                 self._setter(self._data)
         finally:
+            self._lists.clear()
             self._closed = True
 
 
@@ -357,7 +375,7 @@ class ScriptPlugin(impl.Plugin):
             wrapped = Event(raw_event, Server(raw_server), kind, blocking)
             try:
                 await impl._maybe_await(callback(wrapped))
-            except Exception:
+            except BaseException:
                 wrapped._finish(commit=False)
                 raise
             wrapped._finish(commit=True)
