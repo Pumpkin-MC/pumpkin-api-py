@@ -202,10 +202,15 @@ class CommandRegistry:
         for group in self.groups.values():
             root_route = group.routes[()]
             permission = root_route.permission
+            descriptions = [root_route.description] if root_route.description else []
+            for path, route in group.routes.items():
+                if path and route.description:
+                    command_path = " ".join((group.root, *path))
+                    descriptions.append(f"/{command_path} - {route.description}")
             ids = []
             suggestion_ids = []
             try:
-                cmd = command.Command([group.root, *group.aliases], root_route.description)
+                cmd = command.Command([group.root, *group.aliases], "\n".join(descriptions))
                 self._populate(cmd, group, (), permission, plugin, ids, suggestion_ids)
                 await ctx.register_command(cmd, permission)
             except Exception:

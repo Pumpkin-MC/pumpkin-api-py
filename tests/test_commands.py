@@ -153,6 +153,22 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(roots), ["warp"])
         self.assertIsNotNone(roots["warp"].children["st"].children["north"].handler)
 
+    async def test_subcommand_descriptions_are_in_root_help(self):
+        def load():
+            api.register_permission("manage", default="op")
+            api.register_command("warp", lambda: None, description="Travel to saved places")
+            api.register_command("warp set", lambda: None, description="Save a place", permission="manage")
+            api.register_command("warp set public", lambda: None, description="Save a shared place")
+            api.register_command("warp list", lambda: None)
+            api.register_command("home", lambda: None)
+            api.register_command("home set", lambda: None, description="Set your home")
+
+        roots = await self.register(load)
+        self.assertEqual(roots["warp"].description, "Travel to saved places\n"
+                         "/warp set - Save a place\n"
+                         "/warp set public - Save a shared place")
+        self.assertEqual(roots["home"].description, "/home set - Set your home")
+
     async def test_typed_arguments_and_numeric_bounds(self):
         calls = []
         def move(p: api.Player, where: api.Position, targets: list[api.Player],
