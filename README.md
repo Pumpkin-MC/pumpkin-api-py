@@ -122,10 +122,9 @@ for the full original API. Lifecycle functions may optionally accept a
 
 ### Grouped commands, autocomplete and permissions
 
-Register a space-separated command path to add subcommands. Register parents
-first: `warp` before `warp set`, and `warp set` before `warp set public`.
-Function defaults make trailing arguments optional. Subcommand descriptions
-appear in the root command's help, such as `/help warp`.
+Register a space-separated command path to add subcommands. Function defaults
+make trailing arguments optional. Subcommand descriptions appear in the
+root command's help, such as `/help warp`.
 
 ```python
 def on_load():
