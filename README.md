@@ -332,8 +332,8 @@ async def menu(player: Player):
     shop = Menu("Items", rows=3)
     filler = await Item.create("gray_stained_glass_pane", name=" ")
     await shop.fill(filler)
-    reward = await Item.create("diamond", 3, name="Reward",
-                               lore=["A shiny reward"], glint=True)
+    reward = await Item.create("diamond", 3, name="Reward", glint=True)
+    await reward.set_lore("A shiny reward")
     await shop.set(13, reward)
     await shop.lock()
     await shop.open(player)

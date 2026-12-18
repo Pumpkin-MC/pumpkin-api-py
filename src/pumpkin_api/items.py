@@ -1,5 +1,7 @@
 """Items, inventories and inventory menus."""
 
+import warnings
+
 from wit.imports.pumpkin.plugin_v0_2 import enchantments, gui, item_stack, screens
 
 from .values import enum_value, key, message
@@ -27,7 +29,7 @@ class Item:
         if name is not None:
             await value.rename(name)
         if lore:
-            await value.lore(*lore)
+            await value.set_lore(*lore)
         if glint is not None:
             await value.glint(glint)
         if unbreakable:
@@ -62,9 +64,14 @@ class Item:
         await self.raw.set_custom_name(None if name is None else message(name))
         return self
 
-    async def lore(self, *lines):
+    async def set_lore(self, *lines):
         await self.raw.set_lore([message(line) for line in lines])
         return self
+
+    async def lore(self, *lines):
+        warnings.warn("Item.lore() is deprecated; use Item.set_lore() instead.",
+                      DeprecationWarning, stacklevel=2)
+        return await self.set_lore(*lines)
 
     async def get_lore(self):
         return [line.get_text() for line in await self.raw.get_lore()]

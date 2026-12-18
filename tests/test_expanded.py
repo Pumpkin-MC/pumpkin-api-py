@@ -138,6 +138,27 @@ class ObjectTests(unittest.IsolatedAsyncioTestCase):
                 menu.raw.set_allow_grab_items.assert_awaited_once_with(False)
                 menu.raw.set_allow_put_items.assert_awaited_once_with(False)
 
+    async def test_set_lore_accepts_text_and_components_and_can_clear_lore(self):
+        stack = Mock(spec=item_stack.ItemStack)
+        item = api.Item.from_raw(stack)
+        first, second = Mock(spec=text.TextComponent), Mock(spec=text.TextComponent)
+        with patch.object(text.TextComponent, "text", return_value=first) as convert:
+            self.assertIs(await item.set_lore("Reward", second), item)
+            convert.assert_called_once_with("Reward")
+        stack.set_lore.assert_awaited_once_with([first, second])
+
+        stack.set_lore.reset_mock()
+        self.assertIs(await item.set_lore(), item)
+        stack.set_lore.assert_awaited_once_with([])
+
+    async def test_lore_alias_warns_and_forwards(self):
+        stack = Mock(spec=item_stack.ItemStack)
+        item = api.Item.from_raw(stack)
+        line = Mock(spec=text.TextComponent)
+        with self.assertWarnsRegex(DeprecationWarning, r"Item\.set_lore"):
+            self.assertIs(await item.lore(line), item)
+        stack.set_lore.assert_awaited_once_with([line])
+
     async def test_inventory_count_leftovers_and_slots(self):
         raw = Mock(spec=inventory.Inventory)
         raw.get_size.return_value = 4
