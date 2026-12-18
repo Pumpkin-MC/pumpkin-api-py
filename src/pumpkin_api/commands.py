@@ -139,7 +139,7 @@ class CommandRegistry:
         self.groups.clear()
 
     def add(self, name, callback, *, description="", aliases=(), permission=None,
-            default="allow", bounds=None, suggestions=None):
+            default=None, bounds=None, suggestions=None):
         if not isinstance(name, str):
             raise TypeError("command path must be a string")
         path = tuple(name.split())
@@ -150,6 +150,10 @@ class CommandRegistry:
                            for n in [*path, *aliases]):
             raise ValueError("command names must contain lowercase letters, numbers, underscores or hyphens")
         root, tail = path[0], path[1:]
+        if tail and aliases:
+            raise ValueError("aliases can only be set on the root command")
+        if permission is not None and default is not None:
+            raise ValueError("default only applies to automatic permissions; set it in register_permission")
         existing = self.groups.get(root)
         if existing is not None and tail in existing.routes:
             raise ValueError("duplicate command path")
@@ -177,7 +181,8 @@ class CommandRegistry:
         automatic = None
         if permission is None:
             permission = f"{self.namespace}:{'.'.join(path)}"
-            automatic = make_permission(permission, description, default=default)
+            automatic = make_permission(permission, description,
+                                        default="allow" if default is None else default)
         else:
             permission = qualify_permission(self.namespace, permission)
         group = self.groups.setdefault(root, _Group(root))

@@ -75,7 +75,8 @@ def announce(server):
 Command permissions are registered automatically under the plugin namespace,
 with default `"allow"` unless specified. Use `default="deny"` or
 `default="op"` (permission level two), or pass `permission="your:node"` to
-reference an existing permission. `register_permission` defines custom
+reference an existing permission (`default` cannot be combined with
+`permission`). `register_permission` defines custom
 permissions. Commands succeed with a return value of `None` or an explicit
 signed 32-bit result.
 
@@ -156,8 +157,8 @@ Supported argument annotations include `str`, `GreedyText`, `int`, `float`,
 `bool`, `Player`, `list[Player]`, `Position`, `BlockPosition` and `GameMode`.
 GreedyText consumes the remaining input and must be the last argument.
 Use `bounds={"amount": (1, 64)}` to limit numeric arguments.
-Register a command group by using the same root name for all paths; aliases
-apply to the entire group. Pumpkin enforces the root permission on the
+Register a command group by using the same root name for all paths. Aliases
+can only be set on the root command and apply to the entire group. Pumpkin enforces the root permission on the
 command tree. Subcommand permissions are checked on execution and when
 providing custom suggestions. The host currently exposes no implemented
 per-node requirement callback, so restricted literal subcommands can still

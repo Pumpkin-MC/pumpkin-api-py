@@ -188,7 +188,7 @@ def _during_load():
 
 
 def register_command(name_or_callback, callback=None, *, description="", aliases=(),
-                     permission=None, default="allow", bounds=None, suggestions=None):
+                     permission=None, default=None, bounds=None, suggestions=None):
     """Register a command or a space-separated subcommand path."""
     if callback is None:
         callback = name_or_callback

@@ -121,11 +121,11 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         def setwarp(p: api.Player, name: str):
             pass
         def load():
-            api.register_command("tools warp set", setwarp, aliases=["t"], default="op",
+            api.register_command("tools warp set", setwarp, default="op",
                                  suggestions={"name": names})
         root = (await self.register(load))["tools"]
         self.assertIsNone(root.handler)
-        self.assertEqual(root.names, ["tools", "t"])
+        self.assertEqual(root.names, ["tools"])
         definitions = {call.args[0].node: call.args[0] for call in self.ctx.register_permission.call_args_list}
         self.assertIsInstance(definitions["HomePlugin:tools"].default, permission.PermissionDefault_Allow)
         self.assertIsInstance(definitions["HomePlugin:tools.warp.set"].default, permission.PermissionDefault_Op)
@@ -207,6 +207,10 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 api.register_command("foo", foo)
             with self.assertRaises(ValueError):
                 api.register_command("f", foo)
+            with self.assertRaises(ValueError):
+                api.register_command("foo bar", foo, aliases=["fb"])
+            with self.assertRaises(ValueError):
+                api.register_command("baz", foo, permission="manage", default="op")
         await self.register(load)
 
 
