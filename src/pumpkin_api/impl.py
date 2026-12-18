@@ -12,6 +12,7 @@ from wit.imports.pumpkin.plugin_v0_2 import (
     context,
     event,
     gametest,
+    logging,
     scheduler,
     server,
     text,
@@ -19,6 +20,8 @@ from wit.imports.pumpkin.plugin_v0_2 import (
 )
 
 import wit
+
+from .values import message
 
 T = TypeVar("T")
 MaybeAwaitable = T | Awaitable[T]
@@ -246,12 +249,13 @@ class WitWorldImpl(wit.WorldExports):
                         command.CommandError_CommandFailed,
                     ),
                 ):
-                    raise e
+                    raise
+                logging.log(logging.Level.ERROR, f"Command handler {command_id} failed:\n{_format_exception(e)}")
                 raise Err(
                     command.CommandError_CommandFailed(
-                        text.TextComponent.text(_format_exception(e))
+                        message("An internal error occurred while running this command.", color="red")
                     )
-                )
+                ) from None
 
         raise Err(
             command.CommandError_CommandFailed(

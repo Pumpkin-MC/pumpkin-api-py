@@ -9,7 +9,7 @@ sys.modules.setdefault("componentize_py_runtime", types.ModuleType("componentize
 
 from componentize_py_types import Err, Ok
 from pumpkin_api import impl, simple as api
-from wit.imports.pumpkin.plugin_v0_2 import command, common, permission, player, server, text
+from wit.imports.pumpkin.plugin_v0_2 import command, common, logging, permission, player, server, text
 
 
 class Node:
@@ -201,6 +201,38 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["high-level", "raw"])
         self.assertEqual(self.ctx.register_command.await_args_list[-1].args[1], "HomePlugin:raw")
         self.assertEqual(self.ctx.mock_calls[0][0], "register_permission")
+
+    async def test_unexpected_command_errors_log_tracebacks_and_keep_usage_errors(self):
+        def broken():
+            raise RuntimeError("private details")
+
+        def greet(sender, target: api.Player):
+            pass
+
+        def load():
+            api.register_command(broken)
+            api.register_command(greet)
+
+        roots = await self.register(load)
+        with patch.object(logging, "log") as log, patch.object(text.TextComponent, "text") as component:
+            with self.assertRaises(Err) as error:
+                await self.dispatch(roots["broken"])
+            self.assertIs(error.exception.value.value, component.return_value)
+            component.assert_called_once_with("An internal error occurred while running this command.")
+            component.return_value.color_named.assert_called_once_with(common.NamedColor.RED)
+            log.assert_called_once()
+            level, details = log.call_args.args
+            self.assertIs(level, logging.Level.ERROR)
+            self.assertIn("Traceback (most recent call last):", details)
+            self.assertIn("RuntimeError: private details", details)
+
+            log.reset_mock()
+            component.reset_mock()
+            with self.assertRaises(Err) as error:
+                await self.dispatch(roots["greet"].children["target"], target=command.Arg_Players([]))
+            self.assertIsInstance(error.exception.value, command.CommandError_CommandFailed)
+            component.assert_called_once_with("Select exactly one player.")
+            log.assert_not_called()
 
     async def test_invalid_declarations(self):
         def foo(p, num: int):

@@ -78,7 +78,8 @@ with default `"allow"` unless specified. Use `default="deny"` or
 reference an existing permission (`default` cannot be combined with
 `permission`). `register_permission` defines custom
 permissions. Commands succeed with a return value of `None` or an explicit
-signed 32-bit result.
+signed 32-bit result. Unexpected command handler errors show a short message
+to the sender and log the Python traceback on the server.
 
 Listeners receive a Python view over the selected event data. Assign fields
 directly to change them; `event.cancel()` sets the cancellation flag on
