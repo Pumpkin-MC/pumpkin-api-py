@@ -1,0 +1,4 @@
+name: MixedExample
+version: "1.0.0"
+author: you
+description: Combining the high-level SDK and raw WIT commands.

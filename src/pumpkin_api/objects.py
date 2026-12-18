@@ -4,11 +4,12 @@ from math import dist, floor
 from typing import NamedTuple
 
 from wit.imports.pumpkin.plugin_v0_2 import (
-    common, damage_types, entity_types, particles, sounds, status_effect,
+    command, common, damage_types, entity_types, particles, sounds, status_effect,
     text, uuid, world,
 )
 from .items import Inventory, Item, Menu, PlayerInventory, _copy_raw
 from .values import enum_value, key, message
+from .permissions import Permission, permission_level
 
 GameMode = common.GameMode
 EntityType = entity_types.EntityType
@@ -225,8 +226,32 @@ class Player:
     def look_at(self, position):
         self.raw.look_at(tuple(position))
 
+    @property
+    def permission_level(self):
+        return self.raw.get_permission_level().value
+
+    async def set_permission_level(self, level):
+        await self.raw.set_permission_level(permission_level(level))
+
     async def has_permission(self, node):
         return await self.raw.has_permission(node)
+
+    def permission_override(self, node):
+        return self.raw.has_permission_set(node)
+
+    def set_permission(self, node, value):
+        if type(value) is not bool:
+            raise TypeError("permission overrides must be booleans")
+        self.raw.set_permission(node, value)
+
+    def grant_permission(self, node):
+        self.set_permission(node, True)
+
+    def deny_permission(self, node):
+        self.set_permission(node, False)
+
+    def unset_permission(self, node):
+        self.raw.unset_permission(node)
 
     async def heal(self, amount):
         await self.raw.heal(amount)
@@ -513,8 +538,25 @@ class Sender:
     def is_player(self):
         return self.raw.is_player()
 
+    @property
+    def is_console(self):
+        return self.raw.is_console()
+
+    @property
+    def permission_level(self):
+        return self.raw.permission_level().value
+
+    async def has_permission(self, node):
+        return await self.raw.has_permission(node)
+
+    def has_permission_level(self, level):
+        return self.raw.has_permission_level(command.PermissionLevel(permission_level(level).value))
+
     def send_message(self, value, **style):
         self.raw.send_message(message(value, **style))
+
+    def send_error(self, value, **style):
+        self.raw.send_error(message(value, **style))
 
 
 class Server:
@@ -532,6 +574,10 @@ class Server:
     @property
     def worlds(self):
         return [World(value) for value in self.raw.get_all_worlds()]
+
+    @property
+    def permissions(self):
+        return {value.node: Permission.from_raw(value) for value in self.raw.get_all_permissions()}
 
     @property
     def tps(self):

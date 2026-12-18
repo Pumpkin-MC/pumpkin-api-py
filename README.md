@@ -49,10 +49,11 @@ Register commands and listeners in `on_load`. Function names are used when
 possible; `register_command("pythonhelp", hello)` overrides the name, and
 `listen(EventType.PLAYER_JOIN, welcome)` overrides event inference.
 Commands accept a first sender parameter (or no parameters).
-Annotate the sender as `Player` to require a player. Access the server through `player.server` on players received from callbacks or server lookups. Annotate subsequent
-parameters with `str`, `int`, `float`, `bool` or `Player` for native command
-arguments. Strings are quotable, integers are signed 32-bit, and Player
-arguments require exactly one resolved player.
+Annotate the sender as `Player` to require a player. Access the server through
+`player.server` on players received from callbacks or server lookups. Annotate
+subsequent parameters for native command arguments. Strings are quotable,
+integers are signed 32-bit, and Player arguments require exactly one resolved
+player.
 
 ```python
 def on_load():
@@ -114,6 +115,111 @@ owned resources (such as menus opened for players) follow the host's
 ownership rules. Use `from pumpkin_api import command, world, ...`
 for the full original API. Lifecycle functions may optionally accept a
 `Context`, whose `server` and `data_folder` properties provide host access.
+
+
+### Grouped commands, autocomplete and permissions
+
+Register a space-separated command path to add subcommands. Function defaults
+make trailing arguments optional.
+
+```python
+def on_load():
+    register_permission("use", default="allow")
+    register_permission("manage", default=PermissionLevel.THREE,
+                        children={"use": True})
+
+    register_command("warp", warp, aliases=["w"], permission="use",
+                     suggestions={"name": ["spawn", "shop"]})
+    register_command("warp set", set_warp, permission="manage")
+    register_command(speed, bounds={"level": (1, 5)})
+    register_command(announce, default="op")
+
+def warp(player: Player, name: str = "spawn"):
+    player.send_message(f"Warp: {name}")
+
+def set_warp(player: Player, name: str):
+    player.send_message(f"Saved {name}")
+
+async def speed(player: Player, level: int = 1):
+    await player.effect("speed", amplifier=level - 1)
+
+def announce(sender, message: GreedyText):
+    sender.server.broadcast(message)
+```
+
+A suggestion provider can also be a function receiving the sender and the
+partially typed argument. It may be async and returns strings. Player-only
+commands receive a Player in their suggestion functions as well. The SDK
+filters and quotes suggestions for the native string parser.
+
+Supported argument annotations include `str`, `GreedyText`, `int`, `float`,
+`bool`, `Player`, `list[Player]`, `Position`, `BlockPosition` and `GameMode`.
+GreedyText consumes the remaining input and must be the last argument.
+Use `bounds={"amount": (1, 64)}` to limit numeric arguments.
+Register a command group by using the same root name for all paths; aliases
+apply to the entire group. Pumpkin enforces the root permission on the
+command tree. Subcommand permissions are checked on execution and when
+providing custom suggestions. The host currently exposes no implemented
+per-node requirement callback, so restricted literal subcommands can still
+appear in the client's command tree.
+
+Permission registration uses the exact plugin metadata name as its
+namespace, including capital letters. Short names in `register_permission`
+and `register_command(permission=...)` are qualified automatically.
+Fully qualified existing permission nodes can also be referenced.
+Use `"allow"`, `"deny"`, `"op"` (level two), a boolean, or a permission
+level from zero to four as the default. The optional children mapping
+defines inherited allow/deny entries.
+
+For an online player, use:
+
+```python
+player.grant_permission("WarpExample:manage")
+player.deny_permission("WarpExample:manage")
+player.unset_permission("WarpExample:manage")
+allowed = await player.has_permission("WarpExample:manage")
+override = player.permission_override("WarpExample:manage")
+```
+
+The override is True, False or None (no explicit override).
+`player.permission_level` reports the operator level, and
+`await player.set_permission_level(2)` changes it. Server permission
+definitions are available in `server.permissions`. When needed,
+`await ctx.reload_commands()` refreshes the online players' command trees.
+
+### Mixing with the original API
+
+The original `pumpkin_api` imports and `Plugin` class are unchanged.
+You can access the generated bindings in a script-style plugin directly.
+For a raw command node, use the context's raw handler registration methods
+to obtain the handler IDs and queue the native command via `ctx.register_raw_command`.
+
+```python
+from pumpkin_api.simple import *
+from pumpkin_api import command
+
+
+def on_load(ctx):
+    register_command(hello)
+    register_permission("rawhello", default="allow")
+    cmd = command.Command(["rawhello"], "Raw binding example")
+    cmd.execute_with_handler_id(ctx.raw_command_handler(raw_hello))
+    ctx.register_raw_command(cmd, permission="rawhello")
+
+
+def hello(sender):
+    sender.send_message("Hello from the high-level API!")
+
+
+def raw_hello(sender, server, args):
+    sender.send_message(message("Hello from the raw binding!"))
+    return 1
+
+```
+
+Raw callbacks use the original WIT resource types and ownership rules.
+Use `ctx.raw_suggestion_handler(callback)` to attach a native suggestion
+provider to a command node.
 
 
 ### Players, entities and worlds

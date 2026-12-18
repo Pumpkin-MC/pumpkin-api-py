@@ -5,9 +5,9 @@ import re
 from pathlib import Path
 from typing import get_args, get_type_hints
 
-from componentize_py_types import Err, Ok
+from componentize_py_types import Err
 from wit.imports.pumpkin.plugin_v0_2 import (
-    command, event, inventory, item_stack, logging, permission, player,
+    event, inventory, item_stack, logging, player,
     scheduler, text, world,
 )
 from wit.exports.pumpkin.plugin_v0_2.metadata import PluginMetadata
@@ -22,6 +22,8 @@ from .objects import (
 from .persistence import Config, Storage
 from .messaging import IPCError, dispatch_request, ipc_request, ipc_send
 from .recipes import CookingType, RecipeCategory, Recipes, ingredient
+from .commands import CommandRegistry, GreedyText
+from .permissions import Permission, PermissionLevel, make_permission, qualify_permission
 
 EventType = event.EventType
 Priority = event.EventPriority
@@ -56,6 +58,19 @@ class Context:
     @property
     def recipes(self):
         return Recipes(self.raw.get_server().get_recipe_manager(), _script().namespace)
+
+    async def reload_commands(self):
+        await self.raw.reload_commands_for_everyone()
+
+    def raw_command_handler(self, handler):
+        return _during_load().register_command_handler(handler)
+
+    def raw_suggestion_handler(self, handler):
+        return _during_load().register_command_suggestion_handler(handler)
+
+    def register_raw_command(self, cmd, *, permission):
+        plugin = _during_load()
+        plugin.raw_commands.append((cmd, qualify_permission(plugin.info.name, permission)))
 
 
 class Event:
@@ -148,34 +163,6 @@ def _unwrap(value):
     return value
 
 
-_ARGUMENT_TYPES = {
-    str: lambda: command.ArgumentType_String(command.StringType.QUOTABLE),
-    int: lambda: command.ArgumentType_Integer((None, None)),
-    float: lambda: command.ArgumentType_Double((None, None)),
-    bool: command.ArgumentType_Bool,
-    Player: command.ArgumentType_Players,
-}
-
-
-def _argument_value(args, name, annotation, server):
-    value = args.get_value(name)
-    if annotation is str and isinstance(value, command.Arg_Simple):
-        return value.value
-    if annotation is bool and isinstance(value, command.Arg_Bool):
-        return value.value
-    if isinstance(value, command.Arg_Num) and isinstance(value.value, Ok):
-        number = value.value.value
-        if annotation is int and isinstance(number, command.Number_Int32):
-            return number.value
-        if annotation is float and isinstance(number, command.Number_Float64):
-            return number.value
-    if annotation is Player and isinstance(value, command.Arg_Players):
-        if len(value.value) == 1:
-            return Player(value.value[0], server)
-        raise Err(command.CommandError_CommandFailed(message("Select exactly one player.")))
-    raise Err(command.CommandError_InvalidConsumption(name))
-
-
 def _parameters(callback):
     parameters = list(inspect.signature(callback).parameters.values())
     for param in parameters:
@@ -184,19 +171,6 @@ def _parameters(callback):
         if param.default is not param.empty:
             raise TypeError("callback parameters cannot have defaults")
     return parameters
-
-
-def _command_signature(callback):
-    parameters = _parameters(callback)
-    hints = get_type_hints(callback)
-    player_only = bool(parameters and hints.get(parameters[0].name) is Player)
-    arguments = []
-    for param in parameters[1:]:
-        annotation = hints.get(param.name)
-        if annotation not in _ARGUMENT_TYPES:
-            raise TypeError(f"unsupported command argument {param.name}; use str, int, float, bool or Player")
-        arguments.append((param.name, annotation))
-    return bool(parameters), player_only, arguments
 
 
 def _script():
@@ -214,29 +188,29 @@ def _during_load():
 
 
 def register_command(name_or_callback, callback=None, *, description="", aliases=(),
-                     permission=None, default="allow"):
-    """Register /name with a callback; infer the name if only a function is supplied."""
+                     permission=None, default="allow", bounds=None, suggestions=None):
+    """Register a command or a space-separated subcommand path."""
     if callback is None:
         callback = name_or_callback
         name = callback.__name__.removeprefix("command_").replace("_", "-")
     else:
         name = name_or_callback
-    names = [name, *aliases]
-    if any(not isinstance(n, str) or not re.fullmatch(r"[a-z0-9_-]+", n) for n in names):
-        raise ValueError("command names must contain lowercase letters, numbers, underscores or hyphens")
-    signature = _command_signature(callback)
+    _during_load().commands.add(
+        name, callback, description=description, aliases=aliases,
+        permission=permission, default=default, bounds=bounds, suggestions=suggestions
+    )
+
+
+def register_permission(node, description="", *, default="deny", children=None):
     plugin = _during_load()
-    if any(n in plugin.command_names for n in names) or len(set(names)) != len(names):
-        raise ValueError("duplicate command name or alias")
-    plugin.command_names.update(names)
-    if permission is None:
-        permission = f"{plugin.namespace}:{name}"
-        plugin.permissions.append((permission, description, default))
-    plugin.commands.append((names, callback, description, permission, signature))
-
-
-def register_permission(node, description="", *, default="deny"):
-    _during_load().permissions.append((node, description, default))
+    node = qualify_permission(plugin.info.name, node)
+    if not node.startswith(plugin.info.name + ":"):
+        raise ValueError("registered permission must use the plugin name as its namespace")
+    definition = make_permission(node, description, default=default, children=children)
+    if node in plugin.permissions:
+        raise ValueError(f"permission already registered: {node}")
+    plugin.permissions[node] = definition
+    return node
 
 
 def register_ipc(method, callback=None):
@@ -270,16 +244,6 @@ def listen(kind_or_callback, callback=None, *, priority=Priority.NORMAL, blockin
     if len(_parameters(callback)) != 1:
         raise TypeError("event listeners must take one event parameter")
     _during_load().listeners.append((kind, callback, priority, blocking))
-
-
-def _permission_default(default):
-    if default == "allow":
-        return permission.PermissionDefault_Allow()
-    if default == "deny":
-        return permission.PermissionDefault_Deny()
-    if default == "op":
-        return permission.PermissionDefault_Op(permission.PermissionLevel.TWO)
-    raise ValueError("permission default must be allow, deny or op")
 
 
 class Task:
@@ -337,10 +301,10 @@ class ScriptPlugin(impl.Plugin):
         self.info = PluginMetadata(**metadata)
         self.namespace = re.sub(r"[^a-z0-9_.-]", "-", self.info.name.lower())
         self.loading = False
-        self.commands = []
-        self.command_names = set()
+        self.commands = CommandRegistry(self.info.name)
+        self.raw_commands = []
         self.listeners = []
-        self.permissions = []
+        self.permissions = {}
         self.ipc_routes = {}
 
     def metadata(self):
@@ -356,7 +320,7 @@ class ScriptPlugin(impl.Plugin):
 
     async def on_load(self, ctx):
         self.commands.clear()
-        self.command_names.clear()
+        self.raw_commands.clear()
         self.listeners.clear()
         self.permissions.clear()
         self.ipc_routes.clear()
@@ -365,12 +329,12 @@ class ScriptPlugin(impl.Plugin):
             await self._lifecycle("on_load", ctx)
         finally:
             self.loading = False
-        for node, description, default in self.permissions:
-            ctx.register_permission(permission.Permission(
-                node, description, _permission_default(default), []
-            ))
-        for names, callback, description, perm, signature in self.commands:
-            await self._register_command(ctx, names, callback, description, perm, signature)
+        self.commands.prepare_permissions(self.permissions)
+        for definition in self.permissions.values():
+            ctx.register_permission(definition)
+        await self.commands.register(ctx, self)
+        for cmd, permission in self.raw_commands:
+            await ctx.register_command(cmd, permission)
         for kind, callback, priority, blocking in self.listeners:
             self._register_listener(ctx, kind, callback, priority, blocking)
 
@@ -387,46 +351,6 @@ class ScriptPlugin(impl.Plugin):
         if not isinstance(result, bytes):
             raise TypeError("raw IPC handlers must return bytes")
         return result
-
-    async def _register_command(self, ctx, names, callback, description, perm, signature):
-        accepts_sender, player_only, arguments = signature
-
-        async def handle(raw_sender, raw_server, args):
-            server = Server(raw_server)
-            sender = Sender(raw_sender, server)
-            if player_only:
-                target = sender.player
-                if target is None:
-                    raise Err(command.CommandError_CommandFailed(message("Only players can use this command.")))
-                sender = target
-            values = [sender] if accepts_sender else []
-            values.extend(_argument_value(args, name, annotation, server) for name, annotation in arguments)
-            result = await impl._maybe_await(callback(*values))
-            if result is None:
-                return 1
-            if not isinstance(result, int) or not -(2**31) <= result < 2**31:
-                raise TypeError("command handlers must return None or a signed 32-bit integer")
-            return result
-
-        handler_id = self.register_command_handler(handle)
-        cmd = command.Command(names, description)
-        if arguments:
-            node = None
-            for name, annotation in reversed(arguments):
-                parent = command.CommandNode.argument(name, _ARGUMENT_TYPES[annotation]())
-                if node is None:
-                    parent.execute_with_handler_id(handler_id)
-                else:
-                    parent.then(node)
-                node = parent
-            cmd.then(node)
-        else:
-            cmd.execute_with_handler_id(handler_id)
-        try:
-            await ctx.register_command(cmd, perm)
-        except Exception:
-            impl._COMMAND_HANDLERS.pop(handler_id, None)
-            raise
 
     def _register_listener(self, ctx, kind, callback, priority, blocking):
         async def handle(raw_server, raw_event):
@@ -457,4 +381,5 @@ __all__ = [
     "Particle", "Enchantment", "Screen", "Config", "Storage", "IPCError",
     "register_ipc", "ipc_send", "ipc_request",
     "Recipes", "RecipeCategory", "CookingType", "ingredient",
+    "Permission", "PermissionLevel", "GreedyText",
 ]
