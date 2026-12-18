@@ -155,6 +155,9 @@ class CommandRegistry:
         if permission is not None and default is not None:
             raise ValueError("default only applies to automatic permissions; set it in register_permission")
         existing = self.groups.get(root)
+        if tail and (existing is None or tail[:-1] not in existing.routes):
+            parent = " ".join(path[:-1])
+            raise ValueError(f"register parent command '{parent}' before '{' '.join(path)}'")
         if existing is not None and tail in existing.routes:
             raise ValueError("duplicate command path")
         if root in aliases or len(set(aliases)) != len(aliases):
@@ -191,22 +194,18 @@ class CommandRegistry:
 
     def prepare_permissions(self, permissions):
         for group in self.groups.values():
-            if () not in group.routes:
-                node = f"{self.namespace}:{group.root}"
-                permissions.setdefault(node, make_permission(node, default="allow"))
             for route in group.routes.values():
                 if route.automatic_permission is not None:
                     permissions.setdefault(route.permission, route.automatic_permission)
 
     async def register(self, ctx, plugin):
         for group in self.groups.values():
-            root_route = group.routes.get(())
-            permission = root_route.permission if root_route else f"{self.namespace}:{group.root}"
-            description = root_route.description if root_route else ""
+            root_route = group.routes[()]
+            permission = root_route.permission
             ids = []
             suggestion_ids = []
             try:
-                cmd = command.Command([group.root, *group.aliases], description)
+                cmd = command.Command([group.root, *group.aliases], root_route.description)
                 self._populate(cmd, group, (), permission, plugin, ids, suggestion_ids)
                 await ctx.register_command(cmd, permission)
             except Exception:
@@ -217,9 +216,8 @@ class CommandRegistry:
                 raise
 
     def _populate(self, parent, group, prefix, root_permission, plugin, ids, suggestion_ids):
-        route = group.routes.get(prefix)
-        if route:
-            self._attach(parent, route, 0, root_permission, plugin, ids, suggestion_ids)
+        route = group.routes[prefix]
+        self._attach(parent, route, 0, root_permission, plugin, ids, suggestion_ids)
         children = dict.fromkeys(path[len(prefix)] for path in group.routes
                                  if len(path) > len(prefix) and path[:len(prefix)] == prefix)
         for name in children:

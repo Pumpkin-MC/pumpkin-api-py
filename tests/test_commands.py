@@ -113,7 +113,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([value.value for value in result.values], ["base", '"big home"'])
 
-    async def test_subcommand_only_root_and_dynamic_suggestions(self):
+    async def test_nested_subcommand_and_dynamic_suggestions(self):
         observed = []
         def names(p, partial):
             observed.append((p.server.raw, partial))
@@ -121,10 +121,11 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         def setwarp(p: api.Player, name: str):
             pass
         def load():
+            api.register_command("tools", lambda: None)
+            api.register_command("tools warp", lambda: None)
             api.register_command("tools warp set", setwarp, default="op",
                                  suggestions={"name": names})
         root = (await self.register(load))["tools"]
-        self.assertIsNone(root.handler)
         self.assertEqual(root.names, ["tools"])
         definitions = {call.args[0].node: call.args[0] for call in self.ctx.register_permission.call_args_list}
         self.assertIsInstance(definitions["HomePlugin:tools"].default, permission.PermissionDefault_Allow)
@@ -138,6 +139,19 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         results = await handler(self.sender, self.raw_server, request)
         self.assertEqual([value.value for value in results.values], ["alpha", "apple"])
         self.assertEqual(observed, [(self.raw_server, "a")])
+
+    async def test_subcommand_requires_its_parent_to_be_registered_first(self):
+        def load():
+            api.register_command("warp", lambda: None)
+            with self.assertRaisesRegex(ValueError, "parent command 'wrap'"):
+                api.register_command("wrap set", lambda: None)
+            with self.assertRaisesRegex(ValueError, "parent command 'warp st'"):
+                api.register_command("warp st north", lambda: None)
+            api.register_command("warp st", lambda: None)
+            api.register_command("warp st north", lambda: None)
+        roots = await self.register(load)
+        self.assertEqual(list(roots), ["warp"])
+        self.assertIsNotNone(roots["warp"].children["st"].children["north"].handler)
 
     async def test_typed_arguments_and_numeric_bounds(self):
         calls = []
