@@ -7,7 +7,7 @@ from wit.imports.pumpkin.plugin_v0_2 import (
     common, damage_types, entity_types, particles, sounds, status_effect,
     text, uuid, world,
 )
-from .items import Inventory, Item, Menu, PlayerInventory
+from .items import Inventory, Item, Menu, PlayerInventory, _copy_raw
 from .values import enum_value, key, message
 
 GameMode = common.GameMode
@@ -456,7 +456,7 @@ class LivingEntity:
 
     async def set_equipment(self, slot, item):
         await self.raw.set_equipment(enum_value(world.EquipmentSlot, slot),
-                                     None if item is None else item.raw)
+                                     await _copy_raw(item))
 
 
 class Mob:
@@ -641,7 +641,7 @@ class World:
 
     async def drop_item(self, position, item, *, naturally=False):
         drop = self.raw.drop_item_naturally if naturally else self.raw.drop_item
-        return Entity(await drop(tuple(position), item.raw))
+        return Entity(await drop(tuple(position), await item.raw.clone()))
 
     async def strike_lightning(self, position, *, effect_only=False):
         await self.raw.strike_lightning(tuple(position), effect_only)

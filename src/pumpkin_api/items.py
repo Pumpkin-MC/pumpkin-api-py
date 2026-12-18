@@ -99,8 +99,8 @@ class Item:
         return await self.raw.has_tag(tag)
 
 
-def _raw(item):
-    return None if item is None else item.raw
+async def _copy_raw(item):
+    return None if item is None else await item.raw.clone()
 
 
 class Inventory:
@@ -145,23 +145,23 @@ class Inventory:
         return self.raw.first_by_id(key(item))
 
     async def set(self, slot, item):
-        await self.raw.set_item(self._slot(slot), _raw(item))
+        await self.raw.set_item(self._slot(slot), await _copy_raw(item))
 
     async def set_all(self, items):
         items = list(items)
         if len(items) != len(self):
             raise ValueError("provide one item or None per inventory slot")
-        await self.raw.set_all_items([_raw(item) for item in items])
+        await self.raw.set_all_items([await _copy_raw(item) for item in items])
 
     async def take(self, slot):
         return Item.from_raw(await self.raw.remove_item(self._slot(slot)))
 
     async def add(self, item):
         """Return any stack that did not fit, or None."""
-        return Item.from_raw(await self.raw.add_item(item.raw))
+        return Item.from_raw(await self.raw.add_item(await item.raw.clone()))
 
     async def add_all(self, items):
-        leftovers = await self.raw.add_items([item.raw for item in items])
+        leftovers = await self.raw.add_items([await item.raw.clone() for item in items])
         return [Item.from_raw(item) for item in leftovers]
 
     async def remove(self, item, count):
@@ -185,14 +185,14 @@ class PlayerInventory(Inventory):
         return Item.from_raw(self.specialized_raw.get_main_hand())
 
     async def set_main_hand(self, item):
-        await self.specialized_raw.set_main_hand(_raw(item))
+        await self.specialized_raw.set_main_hand(await _copy_raw(item))
 
     @property
     def off_hand(self):
         return Item.from_raw(self.specialized_raw.get_off_hand())
 
     async def set_off_hand(self, item):
-        await self.specialized_raw.set_off_hand(_raw(item))
+        await self.specialized_raw.set_off_hand(await _copy_raw(item))
 
     @property
     def selected_slot(self):
@@ -212,10 +212,10 @@ class PlayerInventory(Inventory):
         items = list(items)
         if len(items) != 4:
             raise ValueError("provide four armor slots, including None for empty slots")
-        await self.specialized_raw.set_armor_contents([_raw(item) for item in items])
+        await self.specialized_raw.set_armor_contents([await _copy_raw(item) for item in items])
 
     async def give(self, item, *, drop_leftover=False):
-        return Item.from_raw(await self.specialized_raw.give_item(item.raw, drop_leftover))
+        return Item.from_raw(await self.specialized_raw.give_item(await item.raw.clone(), drop_leftover))
 
     async def clear_armor(self):
         await self.specialized_raw.clear_armor()
@@ -256,7 +256,7 @@ class Menu:
         if item is None:
             await (await self.raw.get_inventory()).set_item(slot, None)
         else:
-            await self.raw.set_item(slot, item.raw)
+            await self.raw.set_item(slot, await item.raw.clone())
 
     async def set_items(self, slots):
         for slot in slots:
@@ -269,7 +269,7 @@ class Menu:
         for slot in slots:
             await self._slot(slot)
         for slot in slots:
-            await self.set(slot, await item.copy())
+            await self.set(slot, item)
 
     async def clear(self):
         await self.raw.clear_items()

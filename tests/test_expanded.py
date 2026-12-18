@@ -52,7 +52,8 @@ class ObjectTests(unittest.IsolatedAsyncioTestCase):
         raw.get_inventory.return_value = player_inv
         item = api.Item.from_raw(Mock(spec=item_stack.ItemStack))
         self.assertIsNone(await p.give(item, drop_leftover=True))
-        player_inv.give_item.assert_awaited_once_with(item.raw, True)
+        item.raw.clone.assert_awaited_once()
+        player_inv.give_item.assert_awaited_once_with(item.raw.clone.return_value, True)
 
     async def test_world_block_spawn_and_effects(self):
         raw = Mock(spec=world.World)

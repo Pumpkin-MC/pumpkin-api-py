@@ -107,10 +107,11 @@ async def menu(player: Player):
 ```
 
 Player, Sender, Server, World, Inventory, Item and Menu expose `raw` access
-to the generated resource for features outside the high-level API. WIT
-resources passed by ownership (including text, item stacks and menus) may
-be consumed by the host, so create a new object or clone its underlying
-resource before reusing it. Use `from pumpkin_api import command, world, ...`
+to the generated resource for features outside the high-level API. The
+high-level inventory, equipment, menu and item-drop methods copy supplied
+items, so the original Item remains reusable. Raw WIT calls and other
+owned resources (such as menus opened for players) follow the host's
+ownership rules. Use `from pumpkin_api import command, world, ...`
 for the full original API. Lifecycle functions may optionally accept a
 `Context`, whose `server` and `data_folder` properties provide host access.
 
@@ -233,7 +234,7 @@ Use `inventory[slot]`, `len(inventory)`, membership (`"diamond" in inventory`),
 instead of discarding them; set `drop_leftover=True` to drop extras.
 Player inventories also expose main/off-hand, armor and selected hotbar slots.
 Items support names, lore, enchantments, durability, tags, glint and copies.
-`Menu.fill()` copies the supplied item into each target slot. Menus support
+Item transfer methods preserve the original Item by copying it before passing it to the host. `Menu.fill()` copies it into each target slot. Menus support
 chest sizes from one to six rows and other native screens through
 `Menu.for_screen(title, screen)`.
 
