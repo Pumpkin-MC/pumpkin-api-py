@@ -72,14 +72,16 @@ def announce(server):
     server.broadcast(f"{len(server.players)} players online")
 ```
 
-Command permissions are registered automatically under the plugin namespace,
-with default `"allow"` unless specified. Use `default="deny"` or
-`default="op"` (permission level two), or pass `permission="your:node"` to
-reference an existing permission (`default` cannot be combined with
-`permission`). `register_permission` defines custom
-permissions. Commands succeed with a return value of `None` or an explicit
-signed 32-bit result. Unexpected command handler errors show a short message
-to the sender and log the Python traceback on the server.
+Commands registered without `permission=` or `default=` are usable by
+everyone by default. The SDK registers an `"allow"` permission for them
+under the plugin namespace. To restrict access, use `default="op"` (operator
+level two or higher) or `default="deny"` (permission must be granted).
+To use an existing permission, pass `permission="your:node"` instead of
+`default=`. Use `register_permission` to define custom permissions.
+
+Commands succeed with a return value of `None` or an explicit signed 32-bit
+result. Unexpected command handler errors show a short message to the sender
+and log the Python traceback on the server.
 
 Listeners receive a Python view over the selected event data. Assign fields
 directly to change them; `event.cancel()` sets the cancellation flag on
@@ -95,10 +97,22 @@ manage the changes yourself instead of mixing raw and high-level event mutations
 cancelable task. The callback accepts either no arguments or a `Server`.
 Both synchronous and asynchronous callbacks are supported.
 
-### Player objects, menus and advanced access
+### Properties vs await
 
-Everyday synchronous operations use ordinary functions and properties.
-Operations that suspend in the host retain Python's async/await semantics.
+Properties are parameterless reads or assignments that complete immediately.
+If an operation must wait on the server, it is an async method: call it with
+`await` inside an `async def` function.
+
+```python
+async def heal(player: Player):
+    player.health = 20
+    if player.food < 20:
+        await player.set_food(20)
+```
+
+Some reads also wait on the server, such as `await item.name()`.
+
+### Player objects, menus and advanced access
 
 ```python
 async def menu(player: Player):
