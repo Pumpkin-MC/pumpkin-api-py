@@ -116,6 +116,10 @@ class Player:
     def max_health(self):
         return self.raw.get_max_health()
 
+    @max_health.setter
+    def max_health(self, value):
+        self.raw.set_max_health(value)
+
     @property
     def food(self):
         return self.raw.get_food_level()

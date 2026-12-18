@@ -245,6 +245,13 @@ class ScriptTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(IndexError):
             wrapped[2]
 
+    def test_player_max_health_can_be_set(self):
+        raw = Mock(spec=player.Player)
+        wrapped = api.Player(raw)
+        wrapped.max_health = 32.5
+        raw.set_max_health.assert_called_once_with(32.5)
+        raw.set_health.assert_not_called()
+
     async def test_player_inventory_and_messages(self):
         raw_player = Mock(spec=player.Player)
         component = Mock(spec=text.TextComponent)

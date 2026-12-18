@@ -248,6 +248,7 @@ async def build(player: Player):
 
 Players expose movement, health, food, experience, abilities, game mode,
 permissions, status effects, messages, titles, inventories and teleportation.
+Set a player's maximum health with `player.max_health = 40`.
 Position tuples have `x`, `y`, `z`, `offset` and `distance` helpers.
 `Position.block()` and world block operations floor coordinates, including
 negative coordinates.
