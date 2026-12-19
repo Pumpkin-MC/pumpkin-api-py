@@ -84,6 +84,18 @@ def _format_exception(exc: Exception) -> str:
     return _exception_message(exc)
 
 
+def _is_command_error(exc: Exception) -> bool:
+    return hasattr(exc, "value") and isinstance(
+        exc.value,
+        (
+            command.CommandError_InvalidConsumption,
+            command.CommandError_InvalidRequirement,
+            command.CommandError_PermissionDenied,
+            command.CommandError_CommandFailed,
+        ),
+    )
+
+
 def _get_next_handler_id() -> int:
     global _NEXT_HANDLER_ID
     handler_id = _NEXT_HANDLER_ID
@@ -95,7 +107,7 @@ class Plugin:
     def __init__(self):
         self._pending_events = []
 
-    def metadata(self) -> metadata.PluginMetadata:
+    def metadata(self) -> PluginMetadata:
         raise NotImplementedError
 
     def on_load(self, ctx: context.Context) -> MaybeAwaitable[None]:
@@ -237,15 +249,7 @@ class WitWorldImpl(wit.WorldExports):
                     _COMMAND_HANDLERS[command_id](sender, server, args)
                 )
             except Exception as e:
-                if hasattr(e, "value") and isinstance(
-                    e.value,
-                    (
-                        command.CommandError_InvalidConsumption,
-                        command.CommandError_InvalidRequirement,
-                        command.CommandError_PermissionDenied,
-                        command.CommandError_CommandFailed,
-                    ),
-                ):
+                if _is_command_error(e):
                     raise e
                 raise Err(
                     command.CommandError_CommandFailed(
