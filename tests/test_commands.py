@@ -294,6 +294,19 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
         await self.register(load)
 
+    async def test_missing_argument_annotation_suggests_a_type(self):
+        def greet(sender, name):
+            pass
+
+        with self.assertRaisesRegex(
+            TypeError, r"greet.*type annotation.*'name'.*name: str.*Supported types:"
+        ):
+            await self.register(lambda: api.register_command(greet))
+
+    async def test_invalid_permission_default_lists_choices(self):
+        with self.assertRaisesRegex(ValueError, r"'ops'.*'allow'.*'deny'.*'op'.*0-4"):
+            await self.register(lambda: api.register_permission("manage", default="ops"))
+
     async def test_invalid_declarations(self):
         def foo(p, num: int):
             pass

@@ -26,6 +26,8 @@ def permission_default(value):
         return permission.PermissionDefault_Deny()
     if value == "op":
         return permission.PermissionDefault_Op(PermissionLevel.TWO)
+    if isinstance(value, str):
+        raise ValueError(f"Invalid permission default {value!r}: use 'allow', 'deny', 'op', or a level 0-4.")
     return permission.PermissionDefault_Op(permission_level(value))
 
 

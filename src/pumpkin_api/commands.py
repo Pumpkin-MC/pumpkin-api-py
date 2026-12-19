@@ -86,7 +86,14 @@ def _signature(callback, bounds):
     player_only = bool(params and annotations.get(params[0].name) is Player)
     arguments = []
     for index, param in enumerate(params[1:]):
-        annotation = annotations.get(param.name)
+        annotation = annotations.get(param.name, inspect.Parameter.empty)
+        if annotation is inspect.Parameter.empty:
+            raise TypeError(
+                f"Command callback {callback.__name__!r} needs a type annotation for "
+                f"{param.name!r}, for example {param.name}: str. Supported types: "
+                "str, GreedyText, int, float, bool, Player, list[Player], Position, "
+                "BlockPosition, and GameMode."
+            )
         if get_origin(annotation) is list and get_args(annotation) == (Player,):
             annotation = list[Player]
         if annotation not in (str, GreedyText, int, float) and annotation not in _ARGUMENT_TYPES:
