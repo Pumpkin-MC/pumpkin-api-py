@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 sys.modules.setdefault("componentize_py_runtime", types.ModuleType("componentize_py_runtime"))
 
 from pumpkin_api import simple as api
-from wit.imports.pumpkin.plugin_v0_2 import common, player, text, world
+from wit.imports.pumpkin.plugin_v0_2 import common, gui, inventory, item_stack, player, text, world
 
 
 class ObjectTests(unittest.IsolatedAsyncioTestCase):
@@ -68,6 +68,17 @@ class ObjectTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             p.spawn_particles("missing_particle")
 
+    async def test_player_gives_item_without_consuming_it(self):
+        raw = Mock(spec=player.Player)
+        player_inv = Mock(spec=inventory.PlayerInventory)
+        player_inv.as_inventory.return_value = Mock(spec=inventory.Inventory)
+        player_inv.give_item.return_value = None
+        raw.get_inventory.return_value = player_inv
+        item = api.Item.from_raw(Mock(spec=item_stack.ItemStack))
+        self.assertIsNone(await api.Player(raw).give(item, drop_leftover=True))
+        item.raw.clone.assert_awaited_once()
+        player_inv.give_item.assert_awaited_once_with(item.raw.clone.return_value, True)
+
     async def test_world_block_spawn_and_effects(self):
         raw = Mock(spec=world.World)
         wrapped = api.World(raw)
@@ -127,3 +138,68 @@ class ObjectTests(unittest.IsolatedAsyncioTestCase):
         mob.set_ai_disabled.assert_called_once_with(True)
         entity.mob.navigate((1, 2, 3), speed=2)
         mob.navigate_to_pos.assert_called_once_with((1, 2, 3), 2)
+
+    async def test_item_builder_and_menu_fill(self):
+        stack = Mock(spec=item_stack.ItemStack)
+        component = Mock(spec=text.TextComponent)
+        first, second = Mock(spec=item_stack.ItemStack), Mock(spec=item_stack.ItemStack)
+        with patch.object(item_stack, "ItemStack", return_value=stack) as ctor, patch.object(
+            text.TextComponent, "text", return_value=component
+        ):
+            item = await api.Item.create("diamond", 2, name="Prize", lore=["Reward"],
+                                         glint=True, unbreakable=True)
+            ctor.assert_called_once_with("minecraft:diamond", 2)
+            stack.set_custom_name.assert_awaited_once_with(component)
+            stack.set_lore.assert_awaited_once_with([component])
+            stack.set_unbreakable.assert_awaited_once_with(True)
+            stack.set_enchantment_glint_override.assert_awaited_once_with(True)
+            with patch.object(gui, "Gui", return_value=Mock(spec=gui.Gui)) as constructor:
+                menu = api.Menu("Shop", rows=1)
+                stack.clone.side_effect = [first, second]
+                await menu.fill(item, slots=[0, 8])
+                self.assertEqual(stack.clone.await_count, 2)
+                self.assertEqual(menu.raw.set_item.await_args_list[0].args, (0, first))
+                self.assertEqual(menu.raw.set_item.await_args_list[1].args, (8, second))
+                constructor.assert_called_once_with(api.Screen.GENERIC_9X1, component)
+                with self.assertRaises(IndexError):
+                    await menu.set(9, item)
+                await menu.lock()
+                menu.raw.set_allow_grab_items.assert_awaited_once_with(False)
+                menu.raw.set_allow_put_items.assert_awaited_once_with(False)
+
+    async def test_set_lore_accepts_text_and_components_and_can_clear_lore(self):
+        stack = Mock(spec=item_stack.ItemStack)
+        item = api.Item.from_raw(stack)
+        first, second = Mock(spec=text.TextComponent), Mock(spec=text.TextComponent)
+        with patch.object(text.TextComponent, "text", return_value=first) as convert:
+            self.assertIs(await item.set_lore("Reward", second), item)
+            convert.assert_called_once_with("Reward")
+        stack.set_lore.assert_awaited_once_with([first, second])
+
+        stack.set_lore.reset_mock()
+        self.assertIs(await item.set_lore(), item)
+        stack.set_lore.assert_awaited_once_with([])
+
+    async def test_inventory_count_leftovers_and_slots(self):
+        raw = Mock(spec=inventory.Inventory)
+        raw.get_size.return_value = 4
+        raw.count_item.return_value = 8
+        raw.contains_item.return_value = True
+        raw.remove_by_id.return_value = 2
+        inv = api.Inventory(raw)
+        self.assertEqual(inv.count("diamond"), 8)
+        self.assertIn("diamond", inv)
+        self.assertEqual(await inv.remove("stone", 5), 2)
+        raw.remove_by_id.assert_awaited_once_with("minecraft:stone", 5)
+        with self.assertRaises(ValueError):
+            await inv.set_all([None])
+        await inv.set(-1, None)
+        raw.set_item.assert_awaited_once_with(3, None)
+
+    def test_inventory_iteration_ends_at_size(self):
+        raw = Mock(get_size=Mock(return_value=2), get_item=Mock(return_value=None))
+        wrapped = api.Inventory(raw)
+        self.assertEqual(list(wrapped), [None, None])
+        self.assertIsNone(wrapped[-1])
+        with self.assertRaises(IndexError):
+            wrapped[2]

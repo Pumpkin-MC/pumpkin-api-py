@@ -1,21 +1,24 @@
 """Script-style Pumpkin plugins with optional sync and async callbacks."""
 
 import inspect
+import re
 from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
 from typing import get_args, get_type_hints
 
 from wit.exports.pumpkin.plugin_v0_2.metadata import PluginMetadata
-from wit.imports.pumpkin.plugin_v0_2 import event, logging, player, text, world
+from wit.imports.pumpkin.plugin_v0_2 import event, inventory, item_stack, logging, player, text, world
 
 from . import impl
 from .commands import CommandRegistry, GreedyText
+from .items import Enchantment, Inventory, Item, Menu, PlayerInventory, Screen
 from .objects import (
     BlockFlags, BlockPosition, DamageType, Effect, Entity, EntityType,
     GameMode, LivingEntity, Mob, Particle, Player, Position, Sender, Server,
     Sound, SoundCategory, World,
 )
 from .permissions import Permission, PermissionLevel, make_permission, qualify_permission
+from .recipes import CookingType, RecipeCategory, Recipes, ingredient
 from .values import enum_value, key, message
 
 EventType = event.EventType
@@ -44,6 +47,10 @@ class Context:
     @property
     def data_folder(self):
         return Path(self.raw.get_data_folder())
+
+    @property
+    def recipes(self):
+        return Recipes(self.raw.get_server().get_recipe_manager(), _script().namespace)
 
     async def reload_commands(self):
         await self.raw.reload_commands_for_everyone()
@@ -163,13 +170,21 @@ def _wrap(value, server):
         return LivingEntity(value)
     if isinstance(value, world.Mob):
         return Mob(value)
+    if isinstance(value, item_stack.ItemStack):
+        return Item.from_raw(value)
+    if isinstance(value, inventory.Inventory):
+        return Inventory(value)
+    if isinstance(value, inventory.PlayerInventory):
+        return PlayerInventory(value)
     if isinstance(value, list):
         return [_wrap(item, server) for item in value]
     return value
 
 
 def _unwrap(value):
-    if isinstance(value, (Player, World, Entity, LivingEntity, Mob)):
+    if isinstance(value, PlayerInventory):
+        return value.specialized_raw
+    if isinstance(value, (Player, World, Entity, LivingEntity, Mob, Item, Inventory)):
         return value.raw
     if isinstance(value, list):
         return [_unwrap(item) for item in value]
@@ -186,10 +201,15 @@ def _parameters(callback):
     return parameters
 
 
-def _during_load():
+def _script():
     plugin = impl._PLUGIN_INSTANCE
     if not isinstance(plugin, ScriptPlugin):
         raise RuntimeError("this function requires a script-style plugin")
+    return plugin
+
+
+def _during_load():
+    plugin = _script()
     if not plugin.loading:
         raise RuntimeError("register commands, permissions and listeners in on_load")
     return plugin
@@ -245,6 +265,7 @@ class ScriptPlugin(impl.Plugin):
         super().__init__()
         self.module = module
         self.info = PluginMetadata(**metadata)
+        self.namespace = re.sub(r"[^a-z0-9_.-]", "-", self.info.name.lower())
         self.loading = False
         self.commands = CommandRegistry(self.info.name)
         self.raw_commands = []
@@ -317,4 +338,6 @@ __all__ = [
     "Effect", "BlockFlags", "Sound", "SoundCategory", "Particle",
     "key", "enum_value", "message",
     "register_command", "register_permission", "Permission", "PermissionLevel", "GreedyText",
+    "Item", "Inventory", "PlayerInventory", "Menu", "Screen", "Enchantment",
+    "Recipes", "RecipeCategory", "CookingType", "ingredient",
 ]

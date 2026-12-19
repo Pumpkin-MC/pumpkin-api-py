@@ -14,7 +14,7 @@ from componentize_py_types import Err, Ok
 from pumpkin_api import impl
 from pumpkin_api import simple
 from pumpkin_plugin_build import main, read_metadata
-from wit.imports.pumpkin.plugin_v0_2 import command, common, event, permission, player, text
+from wit.imports.pumpkin.plugin_v0_2 import command, common, event, item_stack, permission, player, text
 
 
 class BuildTests(unittest.TestCase):
@@ -313,6 +313,33 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         raw_event.set_player_chat.assert_not_called()
         with self.assertRaisesRegex(RuntimeError, "register commands, permissions and listeners in on_load"):
             simple.listen(on_player_chat)
+
+    async def test_inventory_event_wraps_and_writes_back_items(self):
+        stack = Mock(spec=item_stack.ItemStack)
+        data = event.InventoryClickEvent(
+            Mock(spec=player.Player), None, common.ClickType.LEFT, 0, 0, stack, None, 0, False
+        )
+        raw_event = Mock(get_inventory_click=Mock(return_value=data))
+
+        def on_inventory_click(evt):
+            self.assertIsInstance(evt.clicked_item, simple.Item)
+            self.assertIs(evt.clicked_item.raw, stack)
+            evt.cursor = evt.clicked_item
+
+        handler_id = await self.load_listener(on_inventory_click)
+        await self.world.handle_event(handler_id, Mock(), raw_event)
+        raw_event.set_inventory_click.assert_called_once_with(data)
+        self.assertIs(data.cursor, stack)
+
+    async def test_context_recipes_uses_plugin_namespace(self):
+        def on_load(ctx):
+            recipes = ctx.recipes
+            self.assertIsInstance(recipes, simple.Recipes)
+            self.assertEqual(recipes.namespace, "test-plugin")
+            self.assertIs(recipes.raw, self.ctx.get_server.return_value.get_recipe_manager.return_value)
+
+        self.register(on_load=on_load)
+        await self.world.on_load(self.ctx)
 
     async def test_simple_command_and_lifecycle(self):
         called = []

@@ -7,6 +7,7 @@ from wit.imports.pumpkin.plugin_v0_2 import (
     command, common, damage_types, entity_types, particles, sounds, status_effect, uuid, world,
 )
 
+from .items import Inventory, Item, PlayerInventory, _copy_raw
 from .permissions import Permission, permission_level
 from .values import enum_value, key, message
 
@@ -199,6 +200,14 @@ class Player:
     def on_ground(self):
         return self.raw.is_on_ground()
 
+    @property
+    def inventory(self):
+        return PlayerInventory(self.raw.get_inventory())
+
+    @property
+    def ender_chest(self):
+        return Inventory(self.raw.get_ender_chest())
+
     def send_message(self, value, **style):
         self.raw.send_system_message(message(value, **style), False)
 
@@ -291,6 +300,15 @@ class Player:
         self.raw.spawn_particles(
             enum_value(Particle, particle), tuple(position), count, tuple(offset), speed
         )
+
+    async def give(self, item, *, drop_leftover=False):
+        return await self.inventory.give(item, drop_leftover=drop_leftover)
+
+    async def open_menu(self, menu):
+        await self.raw.open_gui(menu.raw)
+
+    async def close_menu(self):
+        await self.raw.close_inventory()
 
 
 class Entity:
@@ -461,6 +479,14 @@ class LivingEntity:
 
     async def damage(self, amount, cause=DamageType.GENERIC):
         await self.raw.damage(amount, enum_value(DamageType, cause))
+
+    def equipment(self, slot):
+        value = self.raw.get_equipment(enum_value(world.EquipmentSlot, slot))
+        return Item.from_raw(value)
+
+    async def set_equipment(self, slot, item):
+        await self.raw.set_equipment(enum_value(world.EquipmentSlot, slot),
+                                     await _copy_raw(item))
 
 
 class Mob:
@@ -670,6 +696,10 @@ class World:
 
     def chunk_loaded(self, x, z):
         return self.raw.is_chunk_loaded(x, z)
+
+    async def drop_item(self, position, item, *, naturally=False):
+        drop = self.raw.drop_item_naturally if naturally else self.raw.drop_item
+        return Entity(await drop(tuple(position), await item.raw.clone()))
 
     async def strike_lightning(self, position, *, effect_only=False):
         await self.raw.strike_lightning(tuple(position), effect_only)
