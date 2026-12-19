@@ -3,6 +3,7 @@
 import inspect
 import re
 from dataclasses import fields, is_dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import get_args, get_type_hints
 
@@ -77,6 +78,11 @@ class Context:
         plugin.raw_commands.append((cmd, qualify_permission(plugin.info.name, permission)))
 
 
+@cache
+def _event_fields(record_type):
+    return get_type_hints(record_type)
+
+
 class Event:
     """View of a single event record. Changes are committed by the listener."""
 
@@ -87,7 +93,7 @@ class Event:
         getter = getattr(raw, "get_" + kind.name.lower())
         self._setter = getattr(raw, "set_" + kind.name.lower())
         self._data = getter()
-        self._fields = get_type_hints(type(self._data))
+        self._fields = _event_fields(type(self._data))
         self._field_copies = {}
         self._dirty = False
         self._closed = False
@@ -270,18 +276,28 @@ def register_ipc(method, callback=None):
     plugin.ipc_routes[method] = callback
 
 
+def _event_type(name, member):
+    kind = EventType.__members__.get(member)
+    if kind is None:
+        raise ValueError(
+            f"Unknown event name {name!r}. Use EventType for valid names. "
+            "For example, use on_player_join as a callback name or 'player_join' as an event name."
+        )
+    return kind
+
+
 def listen(kind_or_callback, callback=None, *, priority=Priority.NORMAL, blocking=True):
     """Register a listener, optionally deriving the event from on_<event_name>."""
     if callback is None:
         callback = kind_or_callback
         name = callback.__name__
         if not name.startswith("on_"):
-            raise ValueError("use on_<event_name> or specify an EventType")
-        kind = EventType[name[3:].upper()]
+            raise ValueError(f"Cannot infer an event from {name!r}. Use on_player_join or specify an EventType.")
+        kind = _event_type(name, name[3:].upper())
     else:
         kind = kind_or_callback
         if isinstance(kind, str):
-            kind = EventType[kind.upper().replace("-", "_")]
+            kind = _event_type(kind, kind.upper().replace("-", "_"))
     if not isinstance(kind, EventType):
         raise TypeError("expected an EventType")
     _parameters(callback, arities=(1,), example="def on_player_join(event):")
