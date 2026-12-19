@@ -249,6 +249,19 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(api.Storage(folder)["count"], 7)
             self.assertEqual(len(list(Path(folder).iterdir())), 1)
 
+    def test_storage_does_not_restore_saved_default_deletions(self):
+        defaults = {"spawn": "overworld", "visits": {"spawn": 0, "town": 0}}
+        with tempfile.TemporaryDirectory() as folder:
+            store = api.Storage(folder, defaults=defaults)
+            self.assertEqual(dict(store), defaults)
+            with store.edit():
+                del store["spawn"]
+                del store["visits"]["spawn"]
+
+            saved = {"visits": {"town": 0}}
+            self.assertEqual(dict(store.reload()), saved)
+            self.assertEqual(dict(api.Storage(folder, defaults=defaults)), saved)
+
     def test_invalid_default_keys(self):
         with tempfile.TemporaryDirectory() as folder:
             for mapping in (api.Config, api.Storage):

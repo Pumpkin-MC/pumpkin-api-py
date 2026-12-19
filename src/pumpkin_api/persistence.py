@@ -40,6 +40,8 @@ def _atomic_write(path, contents):
 
 
 class _PersistentMapping(MutableMapping):
+    _merge_defaults = False
+
     def __init__(self, folder, filename, defaults=None):
         if defaults is not None and not isinstance(defaults, dict):
             raise TypeError("defaults must be a dictionary")
@@ -71,12 +73,13 @@ class _PersistentMapping(MutableMapping):
         try:
             contents = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            data = {}
-        else:
-            data = json.loads(contents)
+            self._data = copy.deepcopy(self._defaults)
+            return self
+
+        data = json.loads(contents)
         if not isinstance(data, dict) or any(not isinstance(name, str) for name in data):
             raise ValueError(f"{self.path.name} must contain a mapping with string keys")
-        self._data = _defaults(self._defaults, data)
+        self._data = _defaults(self._defaults, data) if self._merge_defaults else data
         return self
 
     def save(self):
@@ -96,6 +99,8 @@ class _PersistentMapping(MutableMapping):
 
 
 class Config(_PersistentMapping):
+    _merge_defaults = True
+
     def __init__(self, folder, filename="config.json", defaults=None, *, create=True):
         super().__init__(folder, filename, defaults)
         if create and not self.path.exists():
