@@ -190,6 +190,8 @@ class Plugin:
 
 def register_plugin(plugin_class: Type[Plugin]):
     global _PLUGIN_INSTANCE
+    if getattr(_PLUGIN_INSTANCE, "_is_script_plugin", False):
+        raise ValueError("register_plugin cannot replace a script plugin")
     _PLUGIN_INSTANCE = plugin_class()
 
 

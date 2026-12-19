@@ -166,3 +166,27 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         impl.register_plugin(impl.Plugin)
         with self.assertRaisesRegex(ValueError, "cannot also call register_plugin"):
             self.register()
+
+    async def test_legacy_registration_cannot_replace_script_plugin(self):
+        called = []
+
+        def on_load():
+            with self.assertRaisesRegex(ValueError, "cannot replace a script plugin"):
+                impl.register_plugin(impl.Plugin)
+
+        def on_unload():
+            called.append("unload")
+
+        self.register(on_load=on_load, on_unload=on_unload)
+        instance = impl._PLUGIN_INSTANCE
+        await self.world.on_load(self.ctx)
+        self.assertIs(impl._PLUGIN_INSTANCE, instance)
+        await self.world.on_unload(self.ctx)
+        self.assertEqual(called, ["unload"])
+
+    def test_legacy_plugin_can_be_registered_again(self):
+        impl.register_plugin(impl.Plugin)
+        first = impl._PLUGIN_INSTANCE
+        impl.register_plugin(impl.Plugin)
+        self.assertIsInstance(impl._PLUGIN_INSTANCE, impl.Plugin)
+        self.assertIsNot(impl._PLUGIN_INSTANCE, first)
