@@ -166,14 +166,20 @@ def _unwrap(value):
     return value
 
 
-def _parameters(callback):
-    parameters = list(inspect.signature(callback).parameters.values())
-    for param in parameters:
-        if param.kind not in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
-            raise TypeError("callbacks must use positional parameters")
-        if param.default is not param.empty:
-            raise TypeError("callback parameters cannot have defaults")
-    return parameters
+def _parameters(callback, *, arities, example):
+    parameters = tuple(inspect.signature(callback).parameters.values())
+    if any(param.kind not in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD)
+           for param in parameters):
+        problem = "must use positional parameters"
+    elif any(param.default is not param.empty for param in parameters):
+        problem = "cannot have default parameter values"
+    elif len(parameters) not in arities:
+        counts = " or ".join(map(str, arities))
+        problem = f"must take {counts} positional argument(s)"
+    else:
+        return parameters
+    name = getattr(callback, "__name__", type(callback).__name__)
+    raise TypeError(f"{name} {problem}. Example: {example}")
 
 
 def _during_load():
@@ -185,22 +191,31 @@ def _during_load():
     return plugin
 
 
+def _event_type(name, member):
+    kind = EventType.__members__.get(member)
+    if kind is None:
+        raise ValueError(
+            f"Unknown event name {name!r}. Use EventType for valid names. "
+            "For example, use on_player_join as a callback name or 'player_join' as an event name."
+        )
+    return kind
+
+
 def listen(kind_or_callback, callback=None, *, priority=Priority.NORMAL, blocking=True):
     """Register a listener, optionally deriving the event from on_<event_name>."""
     if callback is None:
         callback = kind_or_callback
         name = callback.__name__
         if not name.startswith("on_"):
-            raise ValueError("use on_<event_name> or specify an EventType")
-        kind = EventType[name[3:].upper()]
+            raise ValueError(f"Cannot infer an event from {name!r}. Use on_player_join or specify an EventType.")
+        kind = _event_type(name, name[3:].upper())
     else:
         kind = kind_or_callback
         if isinstance(kind, str):
-            kind = EventType[kind.upper().replace("-", "_")]
+            kind = _event_type(kind, kind.upper().replace("-", "_"))
     if not isinstance(kind, EventType):
         raise TypeError("expected an EventType")
-    if len(_parameters(callback)) != 1:
-        raise TypeError("event listeners must take one event parameter")
+    _parameters(callback, arities=(1,), example="def on_player_join(event):")
     _during_load().listeners.append((kind, callback, priority, blocking))
 
 

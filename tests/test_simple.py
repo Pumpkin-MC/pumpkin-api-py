@@ -347,6 +347,29 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(hasattr(event.Event, "get_" + name))
                 self.assertTrue(hasattr(event.Event, "set_" + name))
 
+    def test_unknown_event_names_suggest_a_valid_example(self):
+        def on_player_jojn(event):
+            pass
+
+        with self.assertRaisesRegex(ValueError, "on_player_jojn.*on_player_join"):
+            simple.listen(on_player_jojn)
+        with self.assertRaisesRegex(ValueError, "player-jojn.*on_player_join"):
+            simple.listen("player-jojn", on_player_jojn)
+
+    def test_invalid_listener_signatures_name_callback_and_example(self):
+        def keyword_only(*, event):
+            pass
+
+        def with_default(event=None):
+            pass
+
+        for callback, reason in ((keyword_only, "positional"), (with_default, "default")):
+            with self.subTest(callback=callback):
+                with self.assertRaisesRegex(
+                    TypeError, rf"{callback.__name__}.*{reason}.*def on_player_join\(event\):"
+                ):
+                    simple.listen("player_join", callback)
+
     def test_events_resolve_type_hints_once_per_record_type(self):
         simple._event_fields.cache_clear()
         self.addCleanup(simple._event_fields.cache_clear)
