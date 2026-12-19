@@ -1,0 +1,5 @@
+name = "advanced-python-example"
+version = "0.1.0"
+author = "you"
+description = "An example Python plugin."
+permissions = ["fs.write.data"]
