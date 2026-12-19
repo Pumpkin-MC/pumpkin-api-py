@@ -201,14 +201,20 @@ def _unwrap(value):
     return value
 
 
-def _parameters(callback):
-    parameters = list(inspect.signature(callback).parameters.values())
-    for param in parameters:
-        if param.kind not in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
-            raise TypeError("callbacks must use positional parameters")
-        if param.default is not param.empty:
-            raise TypeError("callback parameters cannot have defaults")
-    return parameters
+def _parameters(callback, *, arities, example):
+    parameters = tuple(inspect.signature(callback).parameters.values())
+    if any(param.kind not in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD)
+           for param in parameters):
+        problem = "must use positional parameters"
+    elif any(param.default is not param.empty for param in parameters):
+        problem = "cannot have default parameter values"
+    elif len(parameters) not in arities:
+        counts = " or ".join(map(str, arities))
+        problem = f"must take {counts} positional argument(s)"
+    else:
+        return parameters
+    name = getattr(callback, "__name__", type(callback).__name__)
+    raise TypeError(f"{name} {problem}. Example: {example}")
 
 
 def _script():
@@ -257,8 +263,7 @@ def register_ipc(method, callback=None):
         method = callback.__name__
     if not isinstance(method, str) or not method:
         raise ValueError("IPC method must be a nonempty string")
-    if len(_parameters(callback)) != 2:
-        raise TypeError("IPC handlers must accept sender and data")
+    _parameters(callback, arities=(2,), example="def echo(sender, data):")
     plugin = _during_load()
     if method in plugin.ipc_routes:
         raise ValueError(f"duplicate IPC method: {method}")
@@ -279,8 +284,7 @@ def listen(kind_or_callback, callback=None, *, priority=Priority.NORMAL, blockin
             kind = EventType[kind.upper().replace("-", "_")]
     if not isinstance(kind, EventType):
         raise TypeError("expected an EventType")
-    if len(_parameters(callback)) != 1:
-        raise TypeError("event listeners must take one event parameter")
+    _parameters(callback, arities=(1,), example="def on_player_join(event):")
     _during_load().listeners.append((kind, callback, priority, blocking))
 
 
@@ -300,9 +304,7 @@ def _schedule(delay, callback, period=None):
         raise ValueError("delay must be a nonnegative number of ticks")
     if period is not None and (not isinstance(period, int) or period <= 0):
         raise ValueError("period must be a positive number of ticks")
-    parameters = _parameters(callback)
-    if len(parameters) > 1:
-        raise TypeError("a task accepts zero parameters or a server")
+    parameters = _parameters(callback, arities=(0, 1), example="def announce(server):")
     _script()
     handler_id = impl._get_next_handler_id()
 

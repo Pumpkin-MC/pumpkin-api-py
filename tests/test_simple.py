@@ -441,6 +441,32 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(hasattr(event.Event, "get_" + name))
                 self.assertTrue(hasattr(event.Event, "set_" + name))
 
+    def test_invalid_task_signatures_name_callback_and_example(self):
+        def keyword_only(*, server):
+            pass
+
+        def with_default(server=None):
+            pass
+
+        with self.assertRaisesRegex(TypeError, r"keyword_only.*positional.*def announce\(server\):"):
+            simple.later(20, keyword_only)
+        with self.assertRaisesRegex(TypeError, r"with_default.*default.*def announce\(server\):"):
+            simple.repeat(20, with_default)
+
+    def test_invalid_ipc_signatures_name_callback_and_example(self):
+        def keyword_only(sender, *, data):
+            pass
+
+        def with_default(sender, data=None):
+            pass
+
+        for callback, reason in ((keyword_only, "positional"), (with_default, "default")):
+            with self.subTest(callback=callback):
+                with self.assertRaisesRegex(
+                    TypeError, rf"{callback.__name__}.*{reason}.*def echo\(sender, data\):"
+                ):
+                    simple.register_ipc(callback)
+
     async def test_tasks_cleanup_and_cancel(self):
         self.register()
         callback = Mock()
