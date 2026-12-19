@@ -139,6 +139,25 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([value.value for value in results.values], ["alpha", "apple"])
         self.assertEqual(observed, [(self.raw_server, "a")])
 
+    async def test_public_subcommand_rejected_under_restricted_root(self):
+        for root_options, child_options in (
+            ({"default": "op"}, {}),
+            ({"default": "deny"}, {"default": "allow"}),
+            ({"permission": "other:manage"}, {"permission": "public"}),
+        ):
+            with self.subTest(root=root_options, child=child_options), patch.object(
+                impl, "_PLUGIN_INSTANCE", None
+            ):
+                def load():
+                    api.register_command("warp list", lambda: None, **child_options)
+                    api.register_command("warp", lambda: None, **root_options)
+                    api.register_permission("public", default="allow")
+
+                with self.assertRaisesRegex(ValueError, "/warp list is public, but /warp requires permission"):
+                    await self.register(load)
+                self.ctx.register_permission.assert_not_called()
+                self.ctx.register_command.assert_not_awaited()
+
     async def test_subcommand_descriptions_are_in_root_help(self):
         def load():
             api.register_permission("manage", default="op")
@@ -235,6 +254,25 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 await self.dispatch(roots["greet"].children["target"], target=command.Arg_Players([]))
             self.assertIsInstance(error.exception.value, command.CommandError_CommandFailed)
             component.assert_called_once_with("Select exactly one player.")
+            log.assert_not_called()
+
+    async def test_legacy_command_errors_still_return_the_traceback(self):
+        def broken(sender, server, args):
+            raise RuntimeError("legacy details")
+
+        impl.register_plugin(impl.Plugin)
+        root = Root(["broken"], "Legacy")
+        await impl._PLUGIN_INSTANCE.register_command(self.ctx, root, broken)
+        with patch.object(logging, "log") as log, patch.object(text.TextComponent, "text") as component:
+            with self.assertRaises(Err) as error:
+                await self.dispatch(root)
+            self.assertIsInstance(error.exception.value, command.CommandError_CommandFailed)
+            self.assertIs(error.exception.value.value, component.return_value)
+            component.assert_called_once()
+            details = component.call_args.args[0]
+            self.assertIn("Traceback (most recent call last):", details)
+            self.assertIn("RuntimeError: legacy details", details)
+            component.return_value.color_named.assert_not_called()
             log.assert_not_called()
 
     async def test_literal_argument_name_conflict(self):
