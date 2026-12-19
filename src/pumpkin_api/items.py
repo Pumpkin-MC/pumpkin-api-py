@@ -121,6 +121,7 @@ class Inventory:
         return slot
 
     def __getitem__(self, slot):
+        """Return a detached item or None. Apply edits with ``await inventory.set(slot, item)``."""
         return Item.from_raw(self.raw.get_item(self._slot(slot)))
 
     def __contains__(self, item):
