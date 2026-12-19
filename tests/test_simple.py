@@ -14,6 +14,7 @@ from componentize_py_types import Err
 from pumpkin_api import impl
 from pumpkin_api import simple
 from pumpkin_plugin_build import main, read_metadata
+from wit.imports.pumpkin.plugin_v0_2 import common, event, player, text
 
 
 class BuildTests(unittest.TestCase):
@@ -113,6 +114,9 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         patcher = patch.object(impl, "_PLUGIN_INSTANCE", None)
         patcher.start()
         self.addCleanup(patcher.stop)
+        handlers = patch.object(impl, "_EVENT_HANDLERS", {})
+        handlers.start()
+        self.addCleanup(handlers.stop)
         self.ctx = Mock()
         self.world = impl.WitWorldImpl()
 
@@ -166,3 +170,149 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         impl.register_plugin(impl.Plugin)
         with self.assertRaisesRegex(ValueError, "cannot also call register_plugin"):
             self.register()
+
+    async def load_listener(self, callback, *args, **options):
+        def on_load():
+            simple.listen(*args, callback, **options)
+            self.ctx.register_event.assert_not_called()
+
+        self.register(on_load=on_load)
+        await self.world.on_load(self.ctx)
+        self.ctx.register_event.assert_called_once()
+        return self.ctx.register_event.call_args.args[0]
+
+    async def test_event_writes_back_once(self):
+        raw_player = Mock(spec=player.Player)
+        raw_player.get_name.return_value = "Alice"
+        previous = Mock(spec=text.TextComponent)
+        replacement = Mock(spec=text.TextComponent)
+        data = event.PlayerJoinEvent(raw_player, previous, False)
+        raw_event = Mock(get_player_join=Mock(return_value=data))
+        raw_server = Mock()
+
+        def on_player_join(evt):
+            self.assertIs(evt.raw, raw_event)
+            self.assertIs(evt.server.raw, raw_server)
+            self.assertEqual(evt.player.name, "Alice")
+            self.assertIs(evt.player.server, evt.server)
+            evt.join_message = "Welcome"
+            evt.cancel()
+
+        handler_id = await self.load_listener(on_player_join, priority=simple.Priority.LOW)
+        self.ctx.register_event.assert_called_once_with(
+            handler_id, simple.EventType.PLAYER_JOIN, simple.Priority.LOW, True
+        )
+        with patch.object(text.TextComponent, "text", return_value=replacement) as convert:
+            await self.world.handle_event(handler_id, raw_server, raw_event)
+            convert.assert_called_once_with("Welcome")
+        raw_event.get_player_join.assert_called_once_with()
+        raw_event.set_player_join.assert_called_once_with(data)
+        self.assertIs(data.join_message, replacement)
+        self.assertTrue(data.cancelled)
+
+    async def test_event_list_mutations_write_back_once(self):
+        original, added, extra = (Mock(spec=player.Player) for _ in range(3))
+        data = event.PlayerChatEvent(Mock(spec=player.Player), "Hello", [original], None, False)
+        raw_event = Mock(get_player_chat=Mock(return_value=data))
+
+        async def callback(evt):
+            recipients = evt.recipients
+            self.assertIs(recipients[0].raw, original)
+            recipients.append(simple.Player(added))
+            self.assertEqual([p.raw for p in evt.recipients], [original, added])
+            evt.recipients += [simple.Player(extra)]
+            del recipients[0]
+            raw_event.set_player_chat.assert_not_called()
+
+        handler_id = await self.load_listener(callback, "player-chat")
+        await self.world.handle_event(handler_id, Mock(), raw_event)
+        raw_event.set_player_chat.assert_called_once_with(data)
+        self.assertEqual(data.recipients, [added, extra])
+
+    def test_nested_event_record_mutation(self):
+        for blocking in (True, False):
+            with self.subTest(blocking=blocking):
+                position = common.BlockPos(1, 2, 3)
+                data = event.BlockFertilizeEvent(
+                    common.BlockPos(0, 0, 0), Mock(), None, [(position, 5)], False
+                )
+                raw = Mock(get_block_fertilize=Mock(return_value=data))
+                wrapped = simple.Event(raw, None, simple.EventType.BLOCK_FERTILIZE, blocking)
+                wrapped.changed_blocks[0][0].x = 7
+                self.assertEqual(position.x, 1)
+                if blocking:
+                    wrapped._finish(commit=True)
+                    raw.set_block_fertilize.assert_called_once_with(data)
+                    self.assertEqual(data.changed_blocks[0][0].x, 7)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "non-blocking"):
+                        wrapped._finish(commit=True)
+                    raw.set_block_fertilize.assert_not_called()
+                    self.assertEqual(data.changed_blocks[0][0].x, 1)
+
+    async def test_nonblocking_event_cannot_modify(self):
+        data = event.PlayerJoinEvent(Mock(spec=player.Player), Mock(spec=text.TextComponent), False)
+        raw_event = Mock(get_player_join=Mock(return_value=data))
+
+        def on_player_join(evt):
+            evt.cancel()
+
+        handler_id = await self.load_listener(on_player_join, blocking=False)
+        with self.assertRaisesRegex(RuntimeError, "non-blocking"):
+            await self.world.handle_event(handler_id, Mock(), raw_event)
+        raw_event.set_player_join.assert_not_called()
+        self.assertFalse(data.cancelled)
+
+    async def test_nonblocking_event_cannot_modify_a_list(self):
+        recipient = Mock(spec=player.Player)
+        data = event.PlayerChatEvent(Mock(spec=player.Player), "Hello", [recipient], None, False)
+        raw_event = Mock(get_player_chat=Mock(return_value=data))
+
+        def on_player_chat(evt):
+            evt.recipients.clear()
+
+        handler_id = await self.load_listener(on_player_chat, blocking=False)
+        with self.assertRaisesRegex(RuntimeError, "non-blocking listeners cannot modify events"):
+            await self.world.handle_event(handler_id, Mock(), raw_event)
+        raw_event.set_player_chat.assert_not_called()
+        self.assertEqual(data.recipients, [recipient])
+
+    async def test_failing_listener_discards_list_mutations(self):
+        recipient = Mock(spec=player.Player)
+        data = event.PlayerChatEvent(Mock(spec=player.Player), "Hello", [recipient], None, False)
+        raw_event = Mock(get_player_chat=Mock(return_value=data))
+        captured = []
+
+        def on_player_chat(evt):
+            captured.append(evt)
+            evt.recipients.clear()
+            raise ValueError("failed")
+
+        handler_id = await self.load_listener(on_player_chat)
+        with self.assertRaisesRegex(ValueError, "failed"):
+            await self.world.handle_event(handler_id, Mock(), raw_event)
+        raw_event.set_player_chat.assert_not_called()
+        self.assertEqual(data.recipients, [recipient])
+        with self.assertRaisesRegex(RuntimeError, "event callback has already finished"):
+            self.assertEqual(captured[0].recipients, [])
+
+    async def test_read_only_listener_avoids_writeback(self):
+        recipient = Mock(spec=player.Player)
+        data = event.PlayerChatEvent(Mock(spec=player.Player), "Hello", [recipient], None, False)
+        raw_event = Mock(get_player_chat=Mock(return_value=data))
+
+        def on_player_chat(evt):
+            self.assertEqual([p.raw for p in evt.recipients], [recipient])
+
+        handler_id = await self.load_listener(on_player_chat)
+        await self.world.handle_event(handler_id, Mock(), raw_event)
+        raw_event.set_player_chat.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "register listeners in on_load"):
+            simple.listen(on_player_chat)
+
+    def test_every_event_has_a_generated_access_pair(self):
+        for kind in simple.EventType:
+            name = kind.name.lower()
+            with self.subTest(kind=kind):
+                self.assertTrue(hasattr(event.Event, "get_" + name))
+                self.assertTrue(hasattr(event.Event, "set_" + name))

@@ -1,10 +1,12 @@
 """Script-style Pumpkin plugins with optional sync and async callbacks."""
 
 import inspect
+from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
+from typing import get_args, get_type_hints
 
 from wit.exports.pumpkin.plugin_v0_2.metadata import PluginMetadata
-from wit.imports.pumpkin.plugin_v0_2 import logging
+from wit.imports.pumpkin.plugin_v0_2 import event, logging, player, text, world
 
 from . import impl
 from .objects import (
@@ -14,6 +16,8 @@ from .objects import (
 )
 from .values import enum_value, key, message
 
+EventType = event.EventType
+Priority = event.EventPriority
 TRACE, DEBUG, INFO, WARN, ERROR = (
     logging.Level.TRACE,
     logging.Level.DEBUG,
@@ -40,11 +44,168 @@ class Context:
         return Path(self.raw.get_data_folder())
 
 
+class Event:
+    """View of a single event record. Changes are committed by the listener."""
+
+    def __init__(self, raw, server, kind, blocking):
+        self._raw = raw
+        self._server = server
+        self._blocking = blocking
+        getter = getattr(raw, "get_" + kind.name.lower())
+        self._setter = getattr(raw, "set_" + kind.name.lower())
+        self._data = getter()
+        self._fields = get_type_hints(type(self._data))
+        self._lists = {}
+        self._dirty = False
+        self._closed = False
+
+    @property
+    def server(self):
+        return self._server
+
+    @property
+    def raw(self):
+        return self._raw
+
+    def __getattr__(self, name):
+        if name not in self._fields:
+            raise AttributeError(name)
+        if self._closed:
+            raise RuntimeError("event callback has already finished")
+        if name in self._lists:
+            return self._lists[name]
+        raw = getattr(self._data, name)
+        if isinstance(raw, list):
+            raw = _copy_records(raw)
+        value = _wrap(raw, self._server)
+        if isinstance(value, list):
+            self._lists[name] = value
+        return value
+
+    def __setattr__(self, name, value):
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+            return
+        if name not in self._fields:
+            raise AttributeError(name)
+        if self._closed:
+            raise RuntimeError("event callback has already finished")
+        if not self._blocking:
+            raise RuntimeError("non-blocking listeners cannot modify events")
+        annotation = self._fields[name]
+        if isinstance(value, str) and (
+            annotation is text.TextComponent or text.TextComponent in get_args(annotation)
+        ):
+            value = message(value)
+        setattr(self._data, name, _unwrap(value))
+        if self._lists.get(name) is not value:
+            self._lists.pop(name, None)
+        self._dirty = True
+
+    def cancel(self):
+        self.cancelled = True
+
+    def _finish(self, *, commit):
+        try:
+            if not commit:
+                return
+            for name, value in self._lists.items():
+                raw = _unwrap(value)
+                if raw != getattr(self._data, name):
+                    if not self._blocking:
+                        raise RuntimeError("non-blocking listeners cannot modify events")
+                    setattr(self._data, name, raw)
+                    self._dirty = True
+            if self._dirty:
+                self._setter(self._data)
+        finally:
+            self._lists.clear()
+            self._closed = True
+
+
+def _copy_records(value):
+    """Copy record values inside lists without cloning WIT resources."""
+    if isinstance(value, list):
+        return [_copy_records(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_copy_records(item) for item in value)
+    if is_dataclass(value):
+        return replace(value, **{
+            field.name: _copy_records(getattr(value, field.name))
+            for field in fields(value)
+        })
+    return value
+
+
+def _wrap(value, server):
+    if isinstance(value, player.Player):
+        return Player(value, server)
+    if isinstance(value, world.World):
+        return World(value)
+    if isinstance(value, world.Entity):
+        return Entity(value)
+    if isinstance(value, world.LivingEntity):
+        return LivingEntity(value)
+    if isinstance(value, world.Mob):
+        return Mob(value)
+    if isinstance(value, list):
+        return [_wrap(item, server) for item in value]
+    return value
+
+
+def _unwrap(value):
+    if isinstance(value, (Player, World, Entity, LivingEntity, Mob)):
+        return value.raw
+    if isinstance(value, list):
+        return [_unwrap(item) for item in value]
+    return value
+
+
+def _parameters(callback):
+    parameters = list(inspect.signature(callback).parameters.values())
+    for param in parameters:
+        if param.kind not in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD):
+            raise TypeError("callbacks must use positional parameters")
+        if param.default is not param.empty:
+            raise TypeError("callback parameters cannot have defaults")
+    return parameters
+
+
+def _during_load():
+    plugin = impl._PLUGIN_INSTANCE
+    if not isinstance(plugin, ScriptPlugin):
+        raise RuntimeError("this function requires a script-style plugin")
+    if not plugin.loading:
+        raise RuntimeError("register listeners in on_load")
+    return plugin
+
+
+def listen(kind_or_callback, callback=None, *, priority=Priority.NORMAL, blocking=True):
+    """Register a listener, optionally deriving the event from on_<event_name>."""
+    if callback is None:
+        callback = kind_or_callback
+        name = callback.__name__
+        if not name.startswith("on_"):
+            raise ValueError("use on_<event_name> or specify an EventType")
+        kind = EventType[name[3:].upper()]
+    else:
+        kind = kind_or_callback
+        if isinstance(kind, str):
+            kind = EventType[kind.upper().replace("-", "_")]
+    if not isinstance(kind, EventType):
+        raise TypeError("expected an EventType")
+    if len(_parameters(callback)) != 1:
+        raise TypeError("event listeners must take one event parameter")
+    _during_load().listeners.append((kind, callback, priority, blocking))
+
+
 class ScriptPlugin(impl.Plugin):
     def __init__(self, module, metadata):
         super().__init__()
         self.module = module
         self.info = PluginMetadata(**metadata)
+        self.loading = False
+        self.listeners = []
 
     def metadata(self):
         return self.info
@@ -64,10 +225,29 @@ class ScriptPlugin(impl.Plugin):
         await impl._maybe_await(callback(*args))
 
     async def on_load(self, ctx):
-        await self._lifecycle("on_load", ctx)
+        self.listeners.clear()
+        self.loading = True
+        try:
+            await self._lifecycle("on_load", ctx)
+        finally:
+            self.loading = False
+        for kind, callback, priority, blocking in self.listeners:
+            self._register_listener(ctx, kind, callback, priority, blocking)
 
     async def on_unload(self, ctx):
         await self._lifecycle("on_unload", ctx)
+
+    def _register_listener(self, ctx, kind, callback, priority, blocking):
+        async def handle(raw_server, raw_event):
+            wrapped = Event(raw_event, Server(raw_server), kind, blocking)
+            try:
+                await impl._maybe_await(callback(wrapped))
+            except BaseException:
+                wrapped._finish(commit=False)
+                raise
+            wrapped._finish(commit=True)
+
+        self.register_event(ctx, kind, handle, priority, blocking)
 
 
 def register_script(module, metadata):
@@ -78,6 +258,7 @@ def register_script(module, metadata):
 
 __all__ = [
     "log", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "Context",
+    "listen", "Event", "EventType", "Priority",
     "Player", "Sender", "Server", "World", "Position", "BlockPosition",
     "Entity", "LivingEntity", "Mob", "GameMode", "EntityType", "DamageType",
     "Effect", "BlockFlags", "Sound", "SoundCategory", "Particle",
