@@ -254,6 +254,36 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                     raw.set_block_fertilize.assert_not_called()
                     self.assertEqual(data.changed_blocks[0][0].x, 1)
 
+    async def test_blocking_event_writes_back_record_edits(self):
+        position = common.BlockPos(1, 2, 3)
+        data = event.BlockBreakEvent(Mock(), None, "minecraft:stone", position, 0, True, False)
+        raw_event = Mock(get_block_break=Mock(return_value=data))
+
+        def on_block_break(evt):
+            evt.block_pos.x = 5
+            self.assertEqual(evt.block_pos.x, 5)
+            self.assertEqual(position.x, 1)
+            raw_event.set_block_break.assert_not_called()
+
+        handler_id = await self.load_listener(on_block_break)
+        await self.world.handle_event(handler_id, Mock(), raw_event)
+        raw_event.set_block_break.assert_called_once_with(data)
+        self.assertEqual(data.block_pos, common.BlockPos(5, 2, 3))
+
+    async def test_nonblocking_event_rejects_record_edits(self):
+        position = common.BlockPos(1, 2, 3)
+        data = event.BlockBreakEvent(Mock(), None, "minecraft:stone", position, 0, True, False)
+        raw_event = Mock(get_block_break=Mock(return_value=data))
+
+        def on_block_break(evt):
+            evt.block_pos.x = 5
+
+        handler_id = await self.load_listener(on_block_break, blocking=False)
+        with self.assertRaisesRegex(RuntimeError, "non-blocking listeners cannot modify events"):
+            await self.world.handle_event(handler_id, Mock(), raw_event)
+        raw_event.set_block_break.assert_not_called()
+        self.assertEqual(data.block_pos, common.BlockPos(1, 2, 3))
+
     async def test_nonblocking_event_cannot_modify(self):
         data = event.PlayerJoinEvent(Mock(spec=player.Player), Mock(spec=text.TextComponent), False)
         raw_event = Mock(get_player_join=Mock(return_value=data))
