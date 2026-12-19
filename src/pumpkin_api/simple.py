@@ -2,6 +2,7 @@
 
 import inspect
 from dataclasses import fields, is_dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import get_args, get_type_hints
 
@@ -44,6 +45,11 @@ class Context:
         return Path(self.raw.get_data_folder())
 
 
+@cache
+def _event_fields(record_type):
+    return get_type_hints(record_type)
+
+
 class Event:
     """View of a single event record. Changes are committed by the listener."""
 
@@ -54,7 +60,7 @@ class Event:
         getter = getattr(raw, "get_" + kind.name.lower())
         self._setter = getattr(raw, "set_" + kind.name.lower())
         self._data = getter()
-        self._fields = get_type_hints(type(self._data))
+        self._fields = _event_fields(type(self._data))
         self._field_copies = {}
         self._dirty = False
         self._closed = False

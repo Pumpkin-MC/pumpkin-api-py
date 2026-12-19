@@ -346,3 +346,14 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(kind=kind):
                 self.assertTrue(hasattr(event.Event, "get_" + name))
                 self.assertTrue(hasattr(event.Event, "set_" + name))
+
+    def test_events_resolve_type_hints_once_per_record_type(self):
+        simple._event_fields.cache_clear()
+        self.addCleanup(simple._event_fields.cache_clear)
+        join = event.PlayerJoinEvent(Mock(spec=player.Player), Mock(spec=text.TextComponent), False)
+        raw = Mock(get_player_join=Mock(return_value=join))
+        with patch.object(simple, "get_type_hints", wraps=simple.get_type_hints) as resolve:
+            for _ in range(2):
+                wrapped = simple.Event(raw, None, simple.EventType.PLAYER_JOIN, True)
+                self.assertFalse(wrapped.cancelled)
+            resolve.assert_called_once_with(event.PlayerJoinEvent)
