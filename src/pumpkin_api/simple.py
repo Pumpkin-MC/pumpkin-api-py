@@ -55,7 +55,7 @@ class Event:
         self._setter = getattr(raw, "set_" + kind.name.lower())
         self._data = getter()
         self._fields = get_type_hints(type(self._data))
-        self._lists = {}
+        self._field_copies = {}
         self._dirty = False
         self._closed = False
 
@@ -72,15 +72,14 @@ class Event:
             raise AttributeError(name)
         if self._closed:
             raise RuntimeError("event callback has already finished")
-        if name in self._lists:
-            return self._lists[name]
+        if name in self._field_copies:
+            return self._field_copies[name]
         raw = getattr(self._data, name)
-        if isinstance(raw, list):
-            raw = _copy_records(raw)
-        value = _wrap(raw, self._server)
-        if isinstance(value, list):
-            self._lists[name] = value
-        return value
+        if isinstance(raw, (list, tuple)) or is_dataclass(raw):
+            value = _wrap(_copy_records(raw), self._server)
+            self._field_copies[name] = value
+            return value
+        return _wrap(raw, self._server)
 
     def __setattr__(self, name, value):
         if name.startswith("_"):
@@ -98,8 +97,8 @@ class Event:
         ):
             value = message(value)
         setattr(self._data, name, _unwrap(value))
-        if self._lists.get(name) is not value:
-            self._lists.pop(name, None)
+        if self._field_copies.get(name) is not value:
+            self._field_copies.pop(name, None)
         self._dirty = True
 
     def cancel(self):
@@ -109,7 +108,7 @@ class Event:
         try:
             if not commit:
                 return
-            for name, value in self._lists.items():
+            for name, value in self._field_copies.items():
                 raw = _unwrap(value)
                 if raw != getattr(self._data, name):
                     if not self._blocking:
@@ -119,12 +118,12 @@ class Event:
             if self._dirty:
                 self._setter(self._data)
         finally:
-            self._lists.clear()
+            self._field_copies.clear()
             self._closed = True
 
 
 def _copy_records(value):
-    """Copy record values inside lists without cloning WIT resources."""
+    """Copy records and containers without cloning WIT resources."""
     if isinstance(value, list):
         return [_copy_records(item) for item in value]
     if isinstance(value, tuple):
