@@ -1,39 +1,135 @@
 import argparse
 import importlib.util
+import keyword
 import os
 import tempfile
+import tomllib
+from pathlib import Path
 
 import componentize_py
 
 
-def _build_entrypoint_wrapper(app_module: str, wrapper_dir: str) -> str:
+def read_metadata(path: Path) -> tuple[Path, dict]:
+    with path.open("rb") as stream:
+        data = tomllib.load(stream)
+    allowed = {
+        "name", "version", "author", "authors", "description",
+        "dependencies", "permissions", "entrypoint",
+    }
+    unknown = data.keys() - allowed
+    if unknown:
+        raise ValueError(f"unknown metadata fields: {', '.join(sorted(unknown))}")
+    if "author" in data and "authors" in data:
+        raise ValueError("use either author or authors")
+
+    entrypoint = data.get("entrypoint", "main.py")
+    if not isinstance(entrypoint, str) or not entrypoint:
+        raise ValueError("entrypoint must be a relative Python file path")
+    relative = Path(entrypoint)
+    if relative.anchor:
+        raise ValueError("entrypoint must be relative to the metadata file")
+    folder = path.resolve().parent
+    source = (folder / relative).resolve()
+    if not source.is_relative_to(folder):
+        raise ValueError("entrypoint must be inside the plugin directory")
+    _file_entrypoint(source)
+
+    authors = data.get("authors", [data["author"]] if "author" in data else [])
+    result = {
+        "name": data.get("name", source.stem),
+        "version": data.get("version", "0.1.0"),
+        "authors": authors,
+        "description": data.get("description", ""),
+        "dependencies": data.get("dependencies", []),
+        "permissions": data.get("permissions", []),
+    }
+    for key in ("name", "version", "description"):
+        if not isinstance(result[key], str):
+            raise ValueError(f"metadata {key} must be a string")
+        if key != "description" and not result[key].strip():
+            raise ValueError(f"metadata {key} must not be empty")
+    for key in ("authors", "dependencies", "permissions"):
+        if not isinstance(result[key], list) or not all(
+            isinstance(item, str) for item in result[key]
+        ):
+            raise ValueError(f"metadata {key} must be a list of strings")
+    return source, result
+
+
+def _valid_module(name: str) -> bool:
+    return all(
+        part.isidentifier() and not keyword.iskeyword(part)
+        for part in name.split(".")
+    )
+
+
+def _file_entrypoint(path: Path) -> str:
+    module = path.stem
+    if path.suffix != ".py" or not module.isidentifier() or keyword.iskeyword(module):
+        raise ValueError("entrypoint must be a Python file with a valid module name")
+    if not path.is_file():
+        raise ValueError(f"Python entrypoint does not exist: {path}")
+    return module
+
+
+def _build_entrypoint_wrapper(app_module: str, wrapper_dir: str, metadata=None) -> str:
     wrapper_name = "_pumpkin_componentize_entry"
     wrapper_path = os.path.join(wrapper_dir, f"{wrapper_name}.py")
 
     with open(wrapper_path, "w", encoding="utf-8") as wrapper_file:
         wrapper_file.write(
-            "from pathlib import Path\n"
             "from pumpkin_api.impl import MetadataImpl, WitWorldImpl\n\n"
             "WitWorld = WitWorldImpl\n"
             "Metadata = MetadataImpl\n\n"
-            f"import {app_module}\n"
         )
+        if metadata is None:
+            wrapper_file.write(f"import {app_module}\n")
+        else:
+            wrapper_file.write(
+                "from importlib import import_module\n"
+                "from pumpkin_api.simple import register_script\n\n"
+                f"register_script(import_module({app_module!r}), {metadata!r})\n"
+            )
     return wrapper_name
 
 
 def main():
     parser = argparse.ArgumentParser(description="Build a Pumpkin Python plugin")
     parser.add_argument(
-        "app_module", help="The python module containing the plugin (e.g. 'main')"
+        "entrypoint",
+        nargs="?",
+        help="Plugin TOML file, Python file, or legacy module name (defaults to plugin.toml)",
     )
     parser.add_argument(
         "-o", "--output", default="plugin.wasm", help="Output wasm file name"
     )
     args = parser.parse_args()
 
+    metadata = None
+    path = Path(args.entrypoint) if args.entrypoint is not None else Path("plugin.toml")
+    if args.entrypoint is None and not path.is_file():
+        parser.error("plugin.toml was not found; specify a TOML file or Python entrypoint")
+
+    try:
+        if path.suffix == ".toml":
+            source, metadata = read_metadata(path)
+            app_module = source.stem
+            source_paths = [str(source.parent), str(path.resolve().parent)]
+        elif path.suffix == ".py":
+            source = path.resolve()
+            app_module = _file_entrypoint(source)
+            source_paths = [str(source.parent), "."]
+        else:
+            if not _valid_module(args.entrypoint):
+                raise ValueError("specify a TOML file, Python file, or valid Python module name")
+            app_module = args.entrypoint
+            source_paths = ["."]
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+
     pkg_dir = os.path.dirname(importlib.util.find_spec("pumpkin_api").origin)
-    # In source checkout, they are in wit_files/repo/...
-    # In installed package, they are directly in wit_files/
+    # In a source checkout, the WIT files come from the wit/v0.2 submodule.
+    # In the installed package, they are bundled under pumpkin_api/wit.
     wit_dir = os.path.join(pkg_dir, "..", "..", "wit", "v0.2")
     if not os.path.exists(wit_dir):
         wit_dir = os.path.join(pkg_dir, "wit")
@@ -43,7 +139,7 @@ def main():
     pkg_parent_dir = os.path.dirname(pkg_dir)
 
     with tempfile.TemporaryDirectory(prefix="pumpkin-api-build-") as wrapper_dir:
-        wrapper_module = _build_entrypoint_wrapper(args.app_module, wrapper_dir)
+        wrapper_module = _build_entrypoint_wrapper(app_module, wrapper_dir, metadata)
 
         componentize_py.componentize(
             wit_path=[wit_dir],
@@ -51,7 +147,7 @@ def main():
             features=[],
             all_features=False,
             bindings_module="wit",
-            python_path=[".", pkg_parent_dir, wrapper_dir],
+            python_path=[*dict.fromkeys(source_paths), pkg_parent_dir, wrapper_dir],
             module_worlds=[],
             app_name=wrapper_module,
             output_path=args.output,

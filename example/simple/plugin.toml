@@ -1,0 +1,4 @@
+name = "my-python-script"
+version = "0.1.0"
+author = "you"
+description = "An example script-style Python plugin."
