@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import get_args, get_origin, get_type_hints
 
 from componentize_py_types import Err, Ok
-from wit.imports.pumpkin.plugin_v0_2 import command
+from wit.imports.pumpkin.plugin_v0_2 import command, permission
 
 from . import impl
 from .objects import BlockPosition, GameMode, Player, Position, Sender, Server
@@ -209,6 +209,23 @@ class CommandRegistry:
             for route in group.routes.values():
                 if route.automatic_permission is not None:
                     permissions.setdefault(route.permission, route.automatic_permission)
+
+        public_permissions = {
+            node for node, definition in permissions.items()
+            if isinstance(definition.default, permission.PermissionDefault_Allow)
+        }
+        for group in self.groups.values():
+            root_route = group.routes.get(())
+            root_permission = root_route.permission if root_route else f"{self.namespace}:{group.root}"
+            if root_permission in public_permissions:
+                continue
+            for path, route in group.routes.items():
+                if path and route.permission in public_permissions:
+                    command_path = " ".join((group.root, *path))
+                    raise ValueError(
+                        f"/{command_path} is public, but /{group.root} requires permission. "
+                        "Make the root public or give the subcommand a restricted permission."
+                    )
 
     async def register(self, ctx, plugin):
         for group in self.groups.values():
