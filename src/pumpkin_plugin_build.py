@@ -32,7 +32,7 @@ def read_metadata(path: Path) -> tuple[Path, dict]:
     source = (folder / relative).resolve()
     if not source.is_relative_to(folder):
         raise ValueError("entrypoint must be inside the plugin directory")
-    _file_entrypoint(source)
+    _validate_file_entrypoint(source)
 
     authors = data.get("authors", [data["author"]] if "author" in data else [])
     result = {
@@ -56,24 +56,53 @@ def read_metadata(path: Path) -> tuple[Path, dict]:
     return source, result
 
 
+def _valid_identifier(name: str) -> bool:
+    return name.isidentifier() and not keyword.iskeyword(name)
+
+
 def _valid_module(name: str) -> bool:
-    return all(
-        part.isidentifier() and not keyword.iskeyword(part)
-        for part in name.split(".")
-    )
+    return all(_valid_identifier(part) for part in name.split("."))
 
 
-def _file_entrypoint(path: Path) -> str:
+def _validate_file_entrypoint(path: Path) -> None:
     module = path.stem
-    if path.suffix != ".py" or not module.isidentifier() or keyword.iskeyword(module):
+    if path.suffix != ".py" or not _valid_identifier(module):
         raise ValueError("entrypoint must be a Python file with a valid module name")
     if not path.is_file():
         raise ValueError(f"Python entrypoint does not exist: {path}")
-    return module
 
 
-def _build_entrypoint_wrapper(app_module: str, wrapper_dir: str, metadata=None) -> str:
+def _file_module(source: Path, project_root: Path) -> tuple[str, Path]:
+    root = source.parent
+    if source.is_relative_to(project_root) and all(
+        _valid_identifier(part)
+        for part in source.relative_to(project_root).parts[:-1]
+    ):
+        # A manifest or relative file path defines the package root, including
+        # namespace packages with no __init__.py.
+        root = project_root
+    else:
+        # An absolute file outside the working folder can still belong to a
+        # regular package. Walk up to its import root.
+        while (
+            root != project_root
+            and _valid_identifier(root.name)
+            and (root / "__init__.py").is_file()
+        ):
+            root = root.parent
+
+    parts = source.relative_to(root).with_suffix("").parts
+    if parts[-1] == "__init__" and len(parts) > 1:
+        parts = parts[:-1]
+    return ".".join(parts), root
+
+
+def _build_entrypoint_wrapper(
+    app_module: str, wrapper_dir: str, metadata=None, source: Path | None = None,
+) -> str:
     wrapper_name = "_pumpkin_componentize_entry"
+    if app_module.split(".")[0] == wrapper_name:
+        wrapper_name += "_"
     wrapper_path = os.path.join(wrapper_dir, f"{wrapper_name}.py")
 
     with open(wrapper_path, "w", encoding="utf-8") as wrapper_file:
@@ -82,14 +111,24 @@ def _build_entrypoint_wrapper(app_module: str, wrapper_dir: str, metadata=None) 
             "WitWorld = WitWorldImpl\n"
             "Metadata = MetadataImpl\n\n"
         )
-        if metadata is None:
+        if source is None:
             wrapper_file.write(f"import {app_module}\n")
         else:
+            # componentize-py exposes the supplied python_path directories in
+            # order, with virtual paths rather than their host filesystem paths.
+            # The entrypoint folder directly follows this wrapper's folder.
             wrapper_file.write(
-                "from importlib import import_module\n"
-                "from pumpkin_api.simple import register_script\n\n"
-                f"register_script(import_module({app_module!r}), {metadata!r})\n"
+                "import sys\n"
+                "from pathlib import Path\n"
+                "from pumpkin_api.impl import _load_entrypoint\n\n"
+                "source_dir = sys.path[sys.path.index(str(Path(__file__).parent)) + 1]\n"
+                f"plugin = _load_entrypoint({app_module!r}, Path(source_dir) / {source.name!r})\n"
             )
+            if metadata is not None:
+                wrapper_file.write(
+                    "from pumpkin_api.simple import register_script\n\n"
+                    f"register_script(plugin, {metadata!r})\n"
+                )
     return wrapper_name
 
 
@@ -110,20 +149,25 @@ def main():
     if args.entrypoint is None and not path.is_file():
         parser.error("plugin.toml was not found; specify a TOML file or Python entrypoint")
 
+    source = None
+    is_module = args.entrypoint is not None and _valid_module(args.entrypoint)
     try:
-        if path.suffix == ".toml":
+        if path.suffix == ".toml" and (path.is_file() or not is_module):
             source, metadata = read_metadata(path)
-            app_module = source.stem
-            source_paths = [str(source.parent), str(path.resolve().parent)]
-        elif path.suffix == ".py":
+            project_root = path.resolve().parent
+        elif path.suffix == ".py" and (path.is_file() or not is_module):
             source = path.resolve()
-            app_module = _file_entrypoint(source)
-            source_paths = [str(source.parent), "."]
-        else:
-            if not _valid_module(args.entrypoint):
-                raise ValueError("specify a TOML file, Python file, or valid Python module name")
+            _validate_file_entrypoint(source)
+            project_root = Path.cwd().resolve()
+        elif is_module:
             app_module = args.entrypoint
             source_paths = ["."]
+        else:
+            raise ValueError("specify a TOML file, Python file, or valid Python module name")
+
+        if source is not None:
+            app_module, module_root = _file_module(source, project_root)
+            source_paths = [str(source.parent), str(module_root), str(project_root)]
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
@@ -138,8 +182,9 @@ def main():
     # in case it's not installed in a standard site-packages (e.g. editable install or no venv)
     pkg_parent_dir = os.path.dirname(pkg_dir)
 
+    python_paths = list(dict.fromkeys([*source_paths, pkg_parent_dir]))
     with tempfile.TemporaryDirectory(prefix="pumpkin-api-build-") as wrapper_dir:
-        wrapper_module = _build_entrypoint_wrapper(app_module, wrapper_dir, metadata)
+        wrapper_module = _build_entrypoint_wrapper(app_module, wrapper_dir, metadata, source)
 
         componentize_py.componentize(
             wit_path=[wit_dir],
@@ -147,7 +192,7 @@ def main():
             features=[],
             all_features=False,
             bindings_module="wit",
-            python_path=[*dict.fromkeys(source_paths), pkg_parent_dir, wrapper_dir],
+            python_path=[wrapper_dir, *python_paths],
             module_worlds=[],
             app_name=wrapper_module,
             output_path=args.output,

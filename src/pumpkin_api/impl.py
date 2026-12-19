@@ -195,6 +195,38 @@ def register_plugin(plugin_class: Type[Plugin]):
     _PLUGIN_INSTANCE = plugin_class()
 
 
+def _load_entrypoint(module_name, source):
+    # The builder has already selected the exact file. A normal import may
+    # instead find a same-named package or an already loaded library module.
+    import sys
+    from importlib import import_module
+    from importlib.util import spec_from_file_location
+
+    if module_name in sys.modules:
+        loaded = sys.modules[module_name]
+        if getattr(loaded, "__file__", None) == str(source):
+            return loaded
+        package, separator, stem = module_name.rpartition(".")
+        module_name = f"{package}{separator}_pumpkin_entrypoint_{stem}"
+        while module_name in sys.modules:
+            module_name += "_"
+
+    class EntrypointFinder:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == module_name:
+                return spec_from_file_location(fullname, source)
+            return None
+
+    # Let Python initialize the parent package and module normally, while
+    # directing the entrypoint import to the selected file.
+    finder = EntrypointFinder()
+    sys.meta_path.insert(0, finder)
+    try:
+        return import_module(module_name)
+    finally:
+        sys.meta_path.remove(finder)
+
+
 @wit.guest
 class WitWorldImpl(wit.WorldExports):
     def init_plugin(self) -> None:
