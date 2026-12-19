@@ -5,16 +5,16 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 # Generated bindings use this runtime in Wasm; CPython tests mock host calls.
 sys.modules.setdefault("componentize_py_runtime", types.ModuleType("componentize_py_runtime"))
 
-from componentize_py_types import Err
+from componentize_py_types import Err, Ok
 from pumpkin_api import impl
 from pumpkin_api import simple
 from pumpkin_plugin_build import main, read_metadata
-from wit.imports.pumpkin.plugin_v0_2 import common, event, player, text
+from wit.imports.pumpkin.plugin_v0_2 import command, common, event, permission, player, text
 
 
 class BuildTests(unittest.TestCase):
@@ -117,6 +117,10 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         handlers = patch.object(impl, "_EVENT_HANDLERS", {})
         handlers.start()
         self.addCleanup(handlers.stop)
+        for name in ("_COMMAND_HANDLERS", "_COMMAND_SUGGESTION_HANDLERS"):
+            handler_table = patch.object(impl, name, {})
+            handler_table.start()
+            self.addCleanup(handler_table.stop)
         self.ctx = Mock()
         self.world = impl.WitWorldImpl()
 
@@ -307,8 +311,69 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         handler_id = await self.load_listener(on_player_chat)
         await self.world.handle_event(handler_id, Mock(), raw_event)
         raw_event.set_player_chat.assert_not_called()
-        with self.assertRaisesRegex(RuntimeError, "register listeners in on_load"):
+        with self.assertRaisesRegex(RuntimeError, "register commands, permissions and listeners in on_load"):
             simple.listen(on_player_chat)
+
+    async def test_simple_command_and_lifecycle(self):
+        called = []
+
+        def hello(sender):
+            called.append(sender.name)
+
+        def on_load():
+            simple.register_command(hello, aliases=["hi"])
+
+        def on_unload():
+            called.append("unload")
+
+        self.register(on_load=on_load, on_unload=on_unload)
+        self.ctx.register_command = AsyncMock()
+        with patch.object(command, "Command") as constructor:
+            await self.world.on_load(self.ctx)
+            constructor.assert_called_once_with(["hello", "hi"], "")
+            self.ctx.register_command.assert_awaited_once_with(constructor.return_value, "test-plugin:hello")
+            self.ctx.register_permission.assert_called_once()
+            definition = self.ctx.register_permission.call_args.args[0]
+            self.assertEqual(definition.node, "test-plugin:hello")
+            self.assertIsInstance(definition.default, permission.PermissionDefault_Allow)
+            handler_id = constructor.return_value.execute_with_handler_id.call_args.args[0]
+            sender = Mock(get_name=Mock(return_value="Console"))
+            self.assertEqual(await self.world.handle_command(handler_id, sender, Mock(), Mock()), 1)
+        await self.world.on_unload(self.ctx)
+        self.assertEqual(called, ["Console", "unload"])
+
+    async def test_arguments_and_player_sender(self):
+        called = []
+
+        async def greet(sender: simple.Player, count: int, target: simple.Player):
+            self.assertIs(sender.server, target.server)
+            self.assertIsInstance(sender.server, simple.Server)
+            called.append((sender.name, count, target.name))
+            return 3
+
+        self.register(on_load=lambda: simple.register_command("greet", greet, default="op"))
+        source = Mock(spec=player.Player)
+        source.get_name.return_value = "Alice"
+        target = Mock(spec=player.Player)
+        target.get_name.return_value = "Bob"
+        args = Mock()
+        args.get_value.side_effect = {
+            "count": command.Arg_Num(Ok(command.Number_Int32(2))),
+            "target": command.Arg_Players([target]),
+        }.__getitem__
+        sender = Mock(as_player=Mock(return_value=source))
+        self.ctx.register_command = AsyncMock()
+        with patch.object(command, "Command"), patch.object(command, "CommandNode") as nodes:
+            await self.world.on_load(self.ctx)
+            self.assertEqual(nodes.argument.call_count, 2)
+            handler_id = nodes.argument.return_value.execute_with_handler_id.call_args.args[0]
+            self.assertEqual(await self.world.handle_command(handler_id, sender, Mock(), args), 3)
+            self.assertEqual(called, [("Alice", 2, "Bob")])
+            sender.as_player.return_value = None
+            with patch.object(text.TextComponent, "text") as component, self.assertRaises(Err) as error:
+                await self.world.handle_command(handler_id, sender, Mock(), args)
+            component.assert_called_once_with("Only players can use this command.")
+            self.assertIsInstance(error.exception.value, command.CommandError_CommandFailed)
 
     def test_every_event_has_a_generated_access_pair(self):
         for kind in simple.EventType:

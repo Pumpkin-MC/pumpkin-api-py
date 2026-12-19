@@ -9,11 +9,13 @@ from wit.exports.pumpkin.plugin_v0_2.metadata import PluginMetadata
 from wit.imports.pumpkin.plugin_v0_2 import event, logging, player, text, world
 
 from . import impl
+from .commands import CommandRegistry, GreedyText
 from .objects import (
     BlockFlags, BlockPosition, DamageType, Effect, Entity, EntityType,
     GameMode, LivingEntity, Mob, Particle, Player, Position, Sender, Server,
     Sound, SoundCategory, World,
 )
+from .permissions import Permission, PermissionLevel, make_permission, qualify_permission
 from .values import enum_value, key, message
 
 EventType = event.EventType
@@ -42,6 +44,19 @@ class Context:
     @property
     def data_folder(self):
         return Path(self.raw.get_data_folder())
+
+    async def reload_commands(self):
+        await self.raw.reload_commands_for_everyone()
+
+    def raw_command_handler(self, handler):
+        return _during_load().register_command_handler(handler)
+
+    def raw_suggestion_handler(self, handler):
+        return _during_load().register_command_suggestion_handler(handler)
+
+    def register_raw_command(self, cmd, *, permission):
+        plugin = _during_load()
+        plugin.raw_commands.append((cmd, qualify_permission(plugin.info.name, permission)))
 
 
 class Event:
@@ -176,8 +191,34 @@ def _during_load():
     if not isinstance(plugin, ScriptPlugin):
         raise RuntimeError("this function requires a script-style plugin")
     if not plugin.loading:
-        raise RuntimeError("register listeners in on_load")
+        raise RuntimeError("register commands, permissions and listeners in on_load")
     return plugin
+
+
+def register_command(name_or_callback, callback=None, *, description="", aliases=(),
+                     permission=None, default=None, bounds=None, suggestions=None):
+    """Register a command or a space-separated subcommand path."""
+    if callback is None:
+        callback = name_or_callback
+        name = callback.__name__.removeprefix("command_").replace("_", "-")
+    else:
+        name = name_or_callback
+    _during_load().commands.add(
+        name, callback, description=description, aliases=aliases,
+        permission=permission, default=default, bounds=bounds, suggestions=suggestions
+    )
+
+
+def register_permission(node, description="", *, default="deny", children=None):
+    plugin = _during_load()
+    node = qualify_permission(plugin.info.name, node)
+    if not node.startswith(plugin.info.name + ":"):
+        raise ValueError("registered permission must use the plugin name as its namespace")
+    definition = make_permission(node, description, default=default, children=children)
+    if node in plugin.permissions:
+        raise ValueError(f"permission already registered: {node}")
+    plugin.permissions[node] = definition
+    return node
 
 
 def listen(kind_or_callback, callback=None, *, priority=Priority.NORMAL, blocking=True):
@@ -205,7 +246,10 @@ class ScriptPlugin(impl.Plugin):
         self.module = module
         self.info = PluginMetadata(**metadata)
         self.loading = False
+        self.commands = CommandRegistry(self.info.name)
+        self.raw_commands = []
         self.listeners = []
+        self.permissions = {}
 
     def metadata(self):
         return self.info
@@ -225,12 +269,21 @@ class ScriptPlugin(impl.Plugin):
         await impl._maybe_await(callback(*args))
 
     async def on_load(self, ctx):
+        self.commands.clear()
+        self.raw_commands.clear()
         self.listeners.clear()
+        self.permissions.clear()
         self.loading = True
         try:
             await self._lifecycle("on_load", ctx)
         finally:
             self.loading = False
+        self.commands.prepare_permissions(self.permissions)
+        for definition in self.permissions.values():
+            ctx.register_permission(definition)
+        await self.commands.register(ctx, self)
+        for cmd, permission in self.raw_commands:
+            await ctx.register_command(cmd, permission)
         for kind, callback, priority, blocking in self.listeners:
             self._register_listener(ctx, kind, callback, priority, blocking)
 
@@ -263,4 +316,5 @@ __all__ = [
     "Entity", "LivingEntity", "Mob", "GameMode", "EntityType", "DamageType",
     "Effect", "BlockFlags", "Sound", "SoundCategory", "Particle",
     "key", "enum_value", "message",
+    "register_command", "register_permission", "Permission", "PermissionLevel", "GreedyText",
 ]
