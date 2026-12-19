@@ -95,7 +95,7 @@ class Plugin:
     def __init__(self):
         self._pending_events = []
 
-    def metadata(self) -> metadata.PluginMetadata:
+    def metadata(self) -> PluginMetadata:
         raise NotImplementedError
 
     def on_load(self, ctx: context.Context) -> MaybeAwaitable[None]:
