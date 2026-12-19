@@ -12,7 +12,6 @@ from wit.imports.pumpkin.plugin_v0_2 import (
     context,
     event,
     gametest,
-    logging,
     scheduler,
     server,
     text,
@@ -20,8 +19,6 @@ from wit.imports.pumpkin.plugin_v0_2 import (
 )
 
 import wit
-
-from .values import message
 
 T = TypeVar("T")
 MaybeAwaitable = T | Awaitable[T]
@@ -85,6 +82,18 @@ def _format_exception(exc: Exception) -> str:
     if details:
         return details
     return _exception_message(exc)
+
+
+def _is_command_error(exc: Exception) -> bool:
+    return hasattr(exc, "value") and isinstance(
+        exc.value,
+        (
+            command.CommandError_InvalidConsumption,
+            command.CommandError_InvalidRequirement,
+            command.CommandError_PermissionDenied,
+            command.CommandError_CommandFailed,
+        ),
+    )
 
 
 def _get_next_handler_id() -> int:
@@ -240,22 +249,13 @@ class WitWorldImpl(wit.WorldExports):
                     _COMMAND_HANDLERS[command_id](sender, server, args)
                 )
             except Exception as e:
-                if hasattr(e, "value") and isinstance(
-                    e.value,
-                    (
-                        command.CommandError_InvalidConsumption,
-                        command.CommandError_InvalidRequirement,
-                        command.CommandError_PermissionDenied,
-                        command.CommandError_CommandFailed,
-                    ),
-                ):
-                    raise
-                logging.log(logging.Level.ERROR, f"Command handler {command_id} failed:\n{_format_exception(e)}")
+                if _is_command_error(e):
+                    raise e
                 raise Err(
                     command.CommandError_CommandFailed(
-                        message("An internal error occurred while running this command.", color="red")
+                        text.TextComponent.text(_format_exception(e))
                     )
-                ) from None
+                )
 
         raise Err(
             command.CommandError_CommandFailed(

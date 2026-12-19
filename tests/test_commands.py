@@ -256,6 +256,25 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             component.assert_called_once_with("Select exactly one player.")
             log.assert_not_called()
 
+    async def test_legacy_command_errors_still_return_the_traceback(self):
+        def broken(sender, server, args):
+            raise RuntimeError("legacy details")
+
+        impl.register_plugin(impl.Plugin)
+        root = Root(["broken"], "Legacy")
+        await impl._PLUGIN_INSTANCE.register_command(self.ctx, root, broken)
+        with patch.object(logging, "log") as log, patch.object(text.TextComponent, "text") as component:
+            with self.assertRaises(Err) as error:
+                await self.dispatch(root)
+            self.assertIsInstance(error.exception.value, command.CommandError_CommandFailed)
+            self.assertIs(error.exception.value.value, component.return_value)
+            component.assert_called_once()
+            details = component.call_args.args[0]
+            self.assertIn("Traceback (most recent call last):", details)
+            self.assertIn("RuntimeError: legacy details", details)
+            component.return_value.color_named.assert_not_called()
+            log.assert_not_called()
+
     async def test_literal_argument_name_conflict(self):
         def route(sender, target: str):
             pass

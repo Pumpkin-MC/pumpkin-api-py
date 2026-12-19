@@ -5,8 +5,9 @@ from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
 from typing import get_args, get_type_hints
 
+from componentize_py_types import Err
 from wit.exports.pumpkin.plugin_v0_2.metadata import PluginMetadata
-from wit.imports.pumpkin.plugin_v0_2 import event, logging, player, text, world
+from wit.imports.pumpkin.plugin_v0_2 import command, event, logging, player, text, world
 
 from . import impl
 from .commands import CommandRegistry, GreedyText
@@ -252,6 +253,22 @@ class ScriptPlugin(impl.Plugin):
 
     def metadata(self):
         return self.info
+
+    def register_command_handler(self, handler):
+        async def handle(sender, server, args):
+            try:
+                return await impl._maybe_await(handler(sender, server, args))
+            except Exception as exc:
+                if impl._is_command_error(exc):
+                    raise
+                details = impl._format_exception(exc)
+                log(ERROR, f"Command handler {handler_id} failed:\n{details}")
+                raise Err(command.CommandError_CommandFailed(
+                    message("An internal error occurred while running this command.", color="red")
+                )) from None
+
+        handler_id = super().register_command_handler(handle)
+        return handler_id
 
     async def _lifecycle(self, name, ctx):
         callback = getattr(self.module, name, None)
