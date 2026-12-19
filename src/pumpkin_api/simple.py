@@ -7,6 +7,12 @@ from wit.exports.pumpkin.plugin_v0_2.metadata import PluginMetadata
 from wit.imports.pumpkin.plugin_v0_2 import logging
 
 from . import impl
+from .objects import (
+    BlockFlags, BlockPosition, DamageType, Effect, Entity, EntityType,
+    GameMode, LivingEntity, Mob, Particle, Player, Position, Sender, Server,
+    Sound, SoundCategory, World,
+)
+from .values import enum_value, key, message
 
 TRACE, DEBUG, INFO, WARN, ERROR = (
     logging.Level.TRACE,
@@ -23,11 +29,15 @@ def log(level, value):
 
 class Context:
     def __init__(self, ctx):
-        self._ctx = ctx
+        self.raw = ctx
+
+    @property
+    def server(self):
+        return Server(self.raw.get_server())
 
     @property
     def data_folder(self):
-        return Path(self._ctx.get_data_folder())
+        return Path(self.raw.get_data_folder())
 
 
 class ScriptPlugin(impl.Plugin):
@@ -66,4 +76,10 @@ def register_script(module, metadata):
     impl._PLUGIN_INSTANCE = ScriptPlugin(module, metadata)
 
 
-__all__ = ["log", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "Context"]
+__all__ = [
+    "log", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "Context",
+    "Player", "Sender", "Server", "World", "Position", "BlockPosition",
+    "Entity", "LivingEntity", "Mob", "GameMode", "EntityType", "DamageType",
+    "Effect", "BlockFlags", "Sound", "SoundCategory", "Particle",
+    "key", "enum_value", "message",
+]
