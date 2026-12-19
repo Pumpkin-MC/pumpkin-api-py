@@ -97,9 +97,14 @@ def main():
             parser.error(str(exc))
 
     pkg_dir = os.path.dirname(importlib.util.find_spec("pumpkin_api").origin)
+    # In source checkout, they are in wit_files/repo/...
+    # In installed package, they are directly in wit_files/
     wit_dir = os.path.join(pkg_dir, "..", "..", "wit", "v0.2")
     if not os.path.exists(wit_dir):
         wit_dir = os.path.join(pkg_dir, "wit")
+
+    # Pass the parent directory of pumpkin_api to componentize-py so it can resolve `pumpkin_api` module
+    # in case it's not installed in a standard site-packages (e.g. editable install or no venv)
     pkg_parent_dir = os.path.dirname(pkg_dir)
 
     with tempfile.TemporaryDirectory(prefix="pumpkin-api-build-") as wrapper_dir:
