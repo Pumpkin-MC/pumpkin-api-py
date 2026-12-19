@@ -6,18 +6,23 @@ from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
 from typing import get_args, get_type_hints
 
+from componentize_py_types import Err
 from wit.exports.pumpkin.plugin_v0_2.metadata import PluginMetadata
-from wit.imports.pumpkin.plugin_v0_2 import event, inventory, item_stack, logging, player, text, world
+from wit.imports.pumpkin.plugin_v0_2 import (
+    event, inventory, item_stack, logging, player, scheduler, text, world,
+)
 
 from . import impl
 from .commands import CommandRegistry, GreedyText
 from .items import Enchantment, Inventory, Item, Menu, PlayerInventory, Screen
+from .messaging import IPCError, dispatch_request, ipc_request, ipc_send
 from .objects import (
     BlockFlags, BlockPosition, DamageType, Effect, Entity, EntityType,
     GameMode, LivingEntity, Mob, Particle, Player, Position, Sender, Server,
     Sound, SoundCategory, World,
 )
 from .permissions import Permission, PermissionLevel, make_permission, qualify_permission
+from .persistence import Config, Storage
 from .recipes import CookingType, RecipeCategory, Recipes, ingredient
 from .values import enum_value, key, message
 
@@ -47,6 +52,12 @@ class Context:
     @property
     def data_folder(self):
         return Path(self.raw.get_data_folder())
+
+    def config(self, defaults=None, *, filename="config.json", create=True):
+        return Config(self.data_folder, filename, defaults, create=create)
+
+    def storage(self, filename="data.json", *, defaults=None):
+        return Storage(self.data_folder, filename, defaults)
 
     @property
     def recipes(self):
@@ -241,6 +252,20 @@ def register_permission(node, description="", *, default="deny", children=None):
     return node
 
 
+def register_ipc(method, callback=None):
+    if callback is None:
+        callback = method
+        method = callback.__name__
+    if not isinstance(method, str) or not method:
+        raise ValueError("IPC method must be a nonempty string")
+    if len(_parameters(callback)) != 2:
+        raise TypeError("IPC handlers must accept sender and data")
+    plugin = _during_load()
+    if method in plugin.ipc_routes:
+        raise ValueError(f"duplicate IPC method: {method}")
+    plugin.ipc_routes[method] = callback
+
+
 def listen(kind_or_callback, callback=None, *, priority=Priority.NORMAL, blocking=True):
     """Register a listener, optionally deriving the event from on_<event_name>."""
     if callback is None:
@@ -260,6 +285,54 @@ def listen(kind_or_callback, callback=None, *, priority=Priority.NORMAL, blockin
     _during_load().listeners.append((kind, callback, priority, blocking))
 
 
+class Task:
+    def __init__(self, task_id, handler_id):
+        self.id = task_id
+        self._handler_id = handler_id
+
+    def cancel(self):
+        if self._handler_id in impl._TASK_HANDLERS:
+            scheduler.cancel_task(self.id)
+            impl._TASK_HANDLERS.pop(self._handler_id, None)
+
+
+def _schedule(delay, callback, period=None):
+    if not isinstance(delay, int) or delay < 0:
+        raise ValueError("delay must be a nonnegative number of ticks")
+    if period is not None and (not isinstance(period, int) or period <= 0):
+        raise ValueError("period must be a positive number of ticks")
+    parameters = _parameters(callback)
+    if len(parameters) > 1:
+        raise TypeError("a task accepts zero parameters or a server")
+    _script()
+    handler_id = impl._get_next_handler_id()
+
+    async def handle(raw_server):
+        try:
+            args = (Server(raw_server),) if parameters else ()
+            await impl._maybe_await(callback(*args))
+        finally:
+            if period is None:
+                impl._TASK_HANDLERS.pop(handler_id, None)
+
+    impl._TASK_HANDLERS[handler_id] = handle
+    try:
+        task_id = (scheduler.schedule_delayed_task(handler_id, delay) if period is None
+                   else scheduler.schedule_repeating_task(handler_id, delay, period))
+    except Exception:
+        impl._TASK_HANDLERS.pop(handler_id, None)
+        raise
+    return Task(task_id, handler_id)
+
+
+def later(ticks, callback):
+    return _schedule(ticks, callback)
+
+
+def repeat(ticks, callback, *, delay=0):
+    return _schedule(delay, callback, ticks)
+
+
 class ScriptPlugin(impl.Plugin):
     def __init__(self, module, metadata):
         super().__init__()
@@ -271,6 +344,7 @@ class ScriptPlugin(impl.Plugin):
         self.raw_commands = []
         self.listeners = []
         self.permissions = {}
+        self.ipc_routes = {}
 
     def metadata(self):
         return self.info
@@ -294,6 +368,7 @@ class ScriptPlugin(impl.Plugin):
         self.raw_commands.clear()
         self.listeners.clear()
         self.permissions.clear()
+        self.ipc_routes.clear()
         self.loading = True
         try:
             await self._lifecycle("on_load", ctx)
@@ -310,6 +385,17 @@ class ScriptPlugin(impl.Plugin):
 
     async def on_unload(self, ctx):
         await self._lifecycle("on_unload", ctx)
+
+    async def handle_ipc_message(self, sender, payload):
+        if self.ipc_routes:
+            return await dispatch_request(self.ipc_routes, sender, payload, impl._maybe_await)
+        callback = getattr(self.module, "on_ipc", None)
+        if callback is None:
+            raise Err("plugin has no IPC handler")
+        result = await impl._maybe_await(callback(sender, payload))
+        if not isinstance(result, bytes):
+            raise TypeError("raw IPC handlers must return bytes")
+        return result
 
     def _register_listener(self, ctx, kind, callback, priority, blocking):
         async def handle(raw_server, raw_event):
@@ -340,4 +426,6 @@ __all__ = [
     "register_command", "register_permission", "Permission", "PermissionLevel", "GreedyText",
     "Item", "Inventory", "PlayerInventory", "Menu", "Screen", "Enchantment",
     "Recipes", "RecipeCategory", "CookingType", "ingredient",
+    "Config", "Storage", "Task", "later", "repeat",
+    "IPCError", "register_ipc", "ipc_send", "ipc_request",
 ]

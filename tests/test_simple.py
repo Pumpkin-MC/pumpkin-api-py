@@ -14,7 +14,9 @@ from componentize_py_types import Err, Ok
 from pumpkin_api import impl
 from pumpkin_api import simple
 from pumpkin_plugin_build import main, read_metadata
-from wit.imports.pumpkin.plugin_v0_2 import command, common, event, item_stack, permission, player, text
+from wit.imports.pumpkin.plugin_v0_2 import (
+    command, common, event, item_stack, permission, player, scheduler, text,
+)
 
 
 class BuildTests(unittest.TestCase):
@@ -117,7 +119,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         handlers = patch.object(impl, "_EVENT_HANDLERS", {})
         handlers.start()
         self.addCleanup(handlers.stop)
-        for name in ("_COMMAND_HANDLERS", "_COMMAND_SUGGESTION_HANDLERS"):
+        for name in ("_COMMAND_HANDLERS", "_COMMAND_SUGGESTION_HANDLERS", "_TASK_HANDLERS"):
             handler_table = patch.object(impl, name, {})
             handler_table.start()
             self.addCleanup(handler_table.stop)
@@ -408,3 +410,23 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(kind=kind):
                 self.assertTrue(hasattr(event.Event, "get_" + name))
                 self.assertTrue(hasattr(event.Event, "set_" + name))
+
+    async def test_tasks_cleanup_and_cancel(self):
+        self.register()
+        callback = Mock()
+        with patch.object(scheduler, "schedule_delayed_task", return_value=9) as schedule:
+            task = simple.later(20, lambda: callback())
+            handler_id = schedule.call_args.args[0]
+            schedule.assert_called_once_with(handler_id, 20)
+            await self.world.handle_task(handler_id, Mock())
+            callback.assert_called_once_with()
+            self.assertEqual(impl._TASK_HANDLERS, {})
+            self.assertEqual(task.id, 9)
+        with patch.object(scheduler, "schedule_repeating_task", return_value=10) as schedule, patch.object(
+            scheduler, "cancel_task"
+        ) as cancel:
+            task = simple.repeat(20, lambda: callback(), delay=3)
+            schedule.assert_called_once_with(schedule.call_args.args[0], 3, 20)
+            task.cancel()
+            cancel.assert_called_once_with(10)
+            self.assertEqual(impl._TASK_HANDLERS, {})

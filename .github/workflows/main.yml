@@ -51,6 +51,8 @@ jobs:
           pumpkin-plugin-build
           cd ../mixed
           pumpkin-plugin-build
+          cd ../advanced
+          pumpkin-plugin-build
 
       - name: Set GITHUB_RELEASE_TAG & ARTIFACT_ID
         run: |

@@ -1,9 +1,14 @@
 from pumpkin_api.simple import *
 
-warps = {"spawn": {"world": "minecraft:overworld", "position": [0, 80, 0]}}
+warps = None
 
 
-def on_load():
+def on_load(ctx):
+    global warps
+    warps = ctx.storage("warps.json")
+    if not warps.path.exists():
+        with warps.edit():
+            warps["spawn"] = {"world": "minecraft:overworld", "position": [0, 80, 0]}
     register_permission("use", default="allow")
     register_permission("manage", default="op", children={"use": True})
     register_command("warp", warp, aliases=["w"], permission="use",
@@ -32,13 +37,15 @@ async def warp(player: Player, name: str = "spawn"):
 
 
 def set_warp(player: Player, name: str):
-    warps[name] = {"world": player.world.name, "position": list(player.position)}
+    with warps.edit():
+        warps[name] = {"world": player.world.name, "position": list(player.position)}
     player.send_message(f"Saved warp {name}!", color="green")
 
 
 def delete_warp(player: Player, name: str):
     if name in warps:
-        del warps[name]
+        with warps.edit():
+            del warps[name]
         player.send_message(f"Deleted warp {name}.")
 
 

@@ -1,12 +1,16 @@
+import json
 import sys
+import tempfile
 import types
 import unittest
-from unittest.mock import Mock, patch
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.modules.setdefault("componentize_py_runtime", types.ModuleType("componentize_py_runtime"))
 
-from pumpkin_api import simple as api
-from wit.imports.pumpkin.plugin_v0_2 import common, gui, inventory, item_stack, player, text, world
+from componentize_py_types import Err, Ok
+from pumpkin_api import impl, simple as api
+from wit.imports.pumpkin.plugin_v0_2 import common, gui, inventory, ipc, item_stack, player, text, world
 
 
 class ObjectTests(unittest.IsolatedAsyncioTestCase):
@@ -203,3 +207,130 @@ class ObjectTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(wrapped[-1])
         with self.assertRaises(IndexError):
             wrapped[2]
+
+
+class StorageTests(unittest.TestCase):
+    def test_config_defaults_and_reload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ctx = api.Context(Mock(get_data_folder=Mock(return_value=folder)))
+            cfg = ctx.config({"greeting": "Hello", "nested": {"a": 1}})
+            self.assertEqual(cfg.path.name, "config.json")
+            self.assertEqual(json.loads(cfg.path.read_text(encoding="utf-8")), {
+                "greeting": "Hello", "nested": {"a": 1},
+            })
+            cfg["nested"]["b"] = 2
+            cfg.save()
+            loaded = api.Config(folder, defaults={"nested": {"a": 99, "c": 3}})
+            self.assertEqual(loaded["nested"], {"a": 1, "b": 2, "c": 3})
+            cfg["greeting"] = "Hi"
+            cfg.save()
+            loaded.reload()
+            self.assertEqual(loaded["greeting"], "Hi")
+
+    def test_invalid_json_config_edit_preserves_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = api.Config(folder, defaults={"message": "Hello"})
+            original = cfg.path.read_bytes()
+            with self.assertRaises(ValueError), cfg.edit():
+                cfg["message"] = float("nan")
+            self.assertEqual(cfg["message"], "Hello")
+            self.assertEqual(cfg.path.read_bytes(), original)
+
+    def test_storage_file_survives_encoding_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = api.Storage(folder)
+            store["count"] = 7
+            store.save()
+            original = store.path.read_bytes()
+            store["bad"] = object()
+            with self.assertRaises(TypeError):
+                store.save()
+            self.assertEqual(store.path.read_bytes(), original)
+            self.assertEqual(api.Storage(folder)["count"], 7)
+            self.assertEqual(len(list(Path(folder).iterdir())), 1)
+
+    def test_invalid_default_keys(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for mapping in (api.Config, api.Storage):
+                with self.subTest(mapping=mapping), self.assertRaisesRegex(TypeError, "keys must be strings"):
+                    mapping(folder, defaults={1: "bad"})
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_edit_rolls_back_on_save_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = api.Storage(folder)
+            with store.edit():
+                store["spawn"] = {"position": [0, 80, 0]}
+            with patch("pumpkin_api.persistence._atomic_write", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError), store.edit():
+                    store["spawn"]["position"][0] = 99
+                    store["other"] = "unsaved"
+            self.assertEqual(dict(store), {"spawn": {"position": [0, 80, 0]}})
+            with store.edit():
+                del store["spawn"]
+            self.assertEqual(dict(api.Storage(folder)), {})
+
+    def test_warp_example_preserves_deleted_spawn(self):
+        from example.commands import main as example
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            example, "register_command"
+        ), patch.object(example, "register_permission"):
+            ctx = api.Context(Mock(get_data_folder=Mock(return_value=folder)))
+            example.on_load(ctx)
+            self.assertIn("spawn", example.warps)
+            player = Mock()
+            with patch("pumpkin_api.persistence._atomic_write", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    example.delete_warp(player, "spawn")
+            self.assertIn("spawn", example.warps)
+            player.send_message.assert_not_called()
+            example.delete_warp(player, "spawn")
+            example.on_load(ctx)
+            self.assertNotIn("spawn", example.warps)
+
+    def test_invalid_filename_and_malformed_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for filename in ("../outside.json", "nested/data.json", r"C:\outside.json", ".."):
+                with self.subTest(filename=filename), self.assertRaises(ValueError):
+                    api.Storage(folder, filename)
+            store = api.Storage(folder)
+            store["count"] = 7
+            store.path.write_text("[]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                store.reload()
+            self.assertEqual(store["count"], 7)
+
+
+class MessagingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_json_request_and_error(self):
+        with patch.object(ipc, "send_ipc_message", new_callable=AsyncMock) as send:
+            send.return_value = Ok(b'{"ok": true}')
+            self.assertEqual(await api.ipc_request("target", "hello", 4), {"ok": True})
+            send.assert_awaited_once_with("target", b'{"method": "hello", "data": 4}')
+            send.return_value = Err("unknown IPC method")
+            with self.assertRaisesRegex(api.IPCError, "unknown IPC method"):
+                await api.ipc_request("target", "hello")
+            send.side_effect = Err(None)
+            with self.assertRaisesRegex(api.IPCError, "could not reach"):
+                await api.ipc_request("target", "hello")
+
+    async def test_registered_ipc_routes(self):
+        def echo(sender, data):
+            return {"sender": sender, "data": data}
+
+        def on_load():
+            api.register_ipc(echo)
+
+        with patch.object(impl, "_PLUGIN_INSTANCE", None):
+            api.register_script(types.SimpleNamespace(on_load=on_load), {
+                "name": "test", "version": "0.1.0", "description": "",
+                "authors": [], "dependencies": [], "permissions": [],
+            })
+            host = impl.WitWorldImpl()
+            await host.on_load(Mock())
+            result = await host.handle_ipc_message("other", b'{"method":"echo","data":42}')
+            self.assertEqual(result, b'{"sender": "other", "data": 42}')
+            with self.assertRaises(Err) as error:
+                await host.handle_ipc_message("other", b'{"method":"missing"}')
+            self.assertEqual(error.exception.value, "unknown IPC method: missing")
