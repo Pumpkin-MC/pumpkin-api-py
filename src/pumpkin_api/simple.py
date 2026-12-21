@@ -284,6 +284,8 @@ def listen(kind_or_callback, callback=None, *, priority=Priority.NORMAL, blockin
 
 
 class ScriptPlugin(impl.Plugin):
+    _is_script_plugin = True
+
     def __init__(self, module, metadata):
         super().__init__()
         self.module = module
