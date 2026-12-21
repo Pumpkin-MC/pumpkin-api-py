@@ -98,7 +98,7 @@ def _file_module(source: Path, project_root: Path) -> tuple[str, Path]:
 
 
 def _build_entrypoint_wrapper(
-    app_module: str, wrapper_dir: str, metadata=None, source: Path | None = None,
+    app_module: str, wrapper_dir: str, metadata=None, relative_source: Path | None = None,
 ) -> str:
     wrapper_name = "_pumpkin_componentize_entry"
     if app_module.split(".")[0] == wrapper_name:
@@ -111,18 +111,18 @@ def _build_entrypoint_wrapper(
             "WitWorld = WitWorldImpl\n"
             "Metadata = MetadataImpl\n\n"
         )
-        if source is None:
+        if relative_source is None:
             wrapper_file.write(f"import {app_module}\n")
         else:
             # componentize-py exposes the supplied python_path directories in
             # order, with virtual paths rather than their host filesystem paths.
-            # The entrypoint folder directly follows this wrapper's folder.
+            # The module root directly follows this wrapper's folder.
             wrapper_file.write(
                 "import sys\n"
                 "from pathlib import Path\n"
                 "from pumpkin_api.impl import _load_entrypoint\n\n"
                 "source_dir = sys.path[sys.path.index(str(Path(__file__).parent)) + 1]\n"
-                f"plugin = _load_entrypoint({app_module!r}, Path(source_dir) / {source.name!r})\n"
+                f"plugin = _load_entrypoint({app_module!r}, Path(source_dir) / {relative_source.as_posix()!r})\n"
             )
             if metadata is not None:
                 wrapper_file.write(
@@ -167,7 +167,7 @@ def main():
 
         if source is not None:
             app_module, module_root = _file_module(source, project_root)
-            source_paths = [str(source.parent), str(module_root), str(project_root)]
+            source_paths = [str(module_root), str(source.parent), str(project_root)]
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
@@ -184,7 +184,11 @@ def main():
 
     python_paths = list(dict.fromkeys([*source_paths, pkg_parent_dir]))
     with tempfile.TemporaryDirectory(prefix="pumpkin-api-build-") as wrapper_dir:
-        wrapper_module = _build_entrypoint_wrapper(app_module, wrapper_dir, metadata, source)
+        wrapper_dir = str(Path(wrapper_dir).resolve())
+        relative_source = source.relative_to(module_root) if source is not None else None
+        wrapper_module = _build_entrypoint_wrapper(
+            app_module, wrapper_dir, metadata, relative_source
+        )
 
         componentize_py.componentize(
             wit_path=[wit_dir],

@@ -60,7 +60,7 @@ class BuildTests(unittest.TestCase):
 
         def execute_wrapper(**kwargs):
             wrapper = Path(kwargs["python_path"][0]) / (kwargs["app_name"] + ".py")
-            namespace["__file__"] = str(wrapper)
+            namespace["__file__"] = str(wrapper.resolve())
             paths = [str(Path(path).resolve()) for path in kwargs["python_path"]]
             with (
                 patch.object(sys, "path", [*paths, *sys.path]),
@@ -141,6 +141,40 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(namespace["plugin"].VALUE, 42)
         self.assertEqual(Path(namespace["plugin"].__file__).resolve(), selected)
         self.assertIs(sys.modules["pathlib"], standard_library)
+
+    def test_cached_parent_collision_preserves_relative_imports(self):
+        for package_name, regular in (("pathlib", True), ("unittest", False)):
+            with self.subTest(package=package_name):
+                package = self.root / package_name
+                package.mkdir()
+                if regular:
+                    (package / "__init__.py").write_text("INITIALIZED = True\n", encoding="utf-8")
+                (package / "helper.py").write_text("VALUE = 42\n", encoding="utf-8")
+                entrypoint = package / "entry.py"
+                source = "from .helper import VALUE\n"
+                if regular:
+                    source += "from . import INITIALIZED\nassert INITIALIZED\n"
+                entrypoint.write_text(source, encoding="utf-8")
+                self.manifest.write_text(f'entrypoint = "{package_name}/entry.py"\n', encoding="utf-8")
+                cached = sys.modules[package_name]
+                namespace, _ = self.build()
+                imported = namespace["plugin"]
+                self.assertEqual(imported.VALUE, 42)
+                self.assertEqual(Path(imported.__file__).resolve(), package / "entry.py")
+                self.assertIs(sys.modules[package_name], cached)
+
+    def test_entrypoint_named_after_parent_package(self):
+        package = self.root / "same_name"
+        package.mkdir()
+        (package / "__init__.py").touch()
+        (package / "helper.py").write_text("VALUE = 42\n", encoding="utf-8")
+        (package / "same_name.py").write_text(
+            "from .helper import VALUE\n", encoding="utf-8"
+        )
+        self.manifest.write_text('entrypoint = "same_name/same_name.py"\n', encoding="utf-8")
+        namespace, _ = self.build()
+        self.assertEqual(namespace["plugin"].VALUE, 42)
+        self.assertEqual(namespace["plugin"].__package__, "same_name")
 
     def test_nested_entrypoint_package_imports(self):
         for package_name, regular in (("regular_package", True), ("namespace_package", False)):
