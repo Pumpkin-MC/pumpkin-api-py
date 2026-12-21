@@ -38,10 +38,21 @@ jobs:
       - name: Install built artifacts
         run: pip install dist/*.whl
 
-      - name: Build example plugin to test
+      - name: Test SDK
+        run: PYTHONPATH=src python -m unittest discover -s tests
+
+      - name: Build example plugins
         run: |
           cd example
-          pumpkin-plugin-build main
+          pumpkin-plugin-build main.py
+          cd simple
+          pumpkin-plugin-build
+          cd ../commands
+          pumpkin-plugin-build
+          cd ../mixed
+          pumpkin-plugin-build
+          cd ../advanced
+          pumpkin-plugin-build
 
       - name: Set GITHUB_RELEASE_TAG & ARTIFACT_ID
         run: |
