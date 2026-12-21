@@ -1,3 +1,4 @@
+import importlib
 import io
 import os
 import sys
@@ -66,6 +67,7 @@ class BuildTests(unittest.TestCase):
                 patch.object(sys, "path", [*paths, *sys.path]),
                 patch.dict(sys.modules),
             ):
+                importlib.invalidate_caches()
                 exec(compile(wrapper.read_text(encoding="utf-8"), str(wrapper), "exec"), namespace)
 
         previous = Path.cwd()
