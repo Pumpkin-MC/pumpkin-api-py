@@ -351,6 +351,8 @@ def repeat(ticks, callback, *, delay=0):
 
 
 class ScriptPlugin(impl.Plugin):
+    _is_script_plugin = True
+
     def __init__(self, module, metadata):
         super().__init__()
         self.module = module
