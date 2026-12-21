@@ -84,6 +84,18 @@ def _format_exception(exc: Exception) -> str:
     return _exception_message(exc)
 
 
+def _is_command_error(exc: Exception) -> bool:
+    return hasattr(exc, "value") and isinstance(
+        exc.value,
+        (
+            command.CommandError_InvalidConsumption,
+            command.CommandError_InvalidRequirement,
+            command.CommandError_PermissionDenied,
+            command.CommandError_CommandFailed,
+        ),
+    )
+
+
 def _get_next_handler_id() -> int:
     global _NEXT_HANDLER_ID
     handler_id = _NEXT_HANDLER_ID
@@ -95,7 +107,7 @@ class Plugin:
     def __init__(self):
         self._pending_events = []
 
-    def metadata(self) -> metadata.PluginMetadata:
+    def metadata(self) -> PluginMetadata:
         raise NotImplementedError
 
     def on_load(self, ctx: context.Context) -> MaybeAwaitable[None]:
@@ -190,7 +202,83 @@ class Plugin:
 
 def register_plugin(plugin_class: Type[Plugin]):
     global _PLUGIN_INSTANCE
+    if getattr(_PLUGIN_INSTANCE, "_is_script_plugin", False):
+        raise ValueError("register_plugin cannot replace a script plugin")
     _PLUGIN_INSTANCE = plugin_class()
+
+
+def _load_entrypoint(module_name, source):
+    # The builder has selected an exact file and its package hierarchy. Use
+    # private names for collisions with modules that have already been imported.
+    import sys
+    from importlib import import_module
+    from importlib.machinery import ModuleSpec
+    from importlib.util import spec_from_file_location
+
+    parts = module_name.split(".")
+    package_directory = source.parent
+    if source.name == "__init__.py":
+        package_directory = package_directory.parent
+
+    directories = [package_directory, *package_directory.parents]
+    directories = reversed(directories[:len(parts) - 1])
+    packages = {}
+    colliding_packages = []
+    qualified_name = ""
+    for part, directory in zip(parts[:-1], directories):
+        name = qualified_name + part
+        if name in sys.modules and str(directory) not in getattr(
+            sys.modules[name], "__path__", ()
+        ):
+            colliding_packages.append(name)
+            name = qualified_name + f"_pumpkin_entrypoint_{part}"
+            while name in sys.modules:
+                name += "_"
+        packages[name] = directory
+        qualified_name = name + "."
+
+    module_name = qualified_name + parts[-1]
+    if module_name in sys.modules:
+        loaded = sys.modules[module_name]
+        if getattr(loaded, "__file__", None) == str(source):
+            return loaded
+        if source.name == "__init__.py":
+            colliding_packages.append(module_name)
+        module_name = qualified_name + f"_pumpkin_entrypoint_{parts[-1]}"
+        while module_name in sys.modules:
+            module_name += "_"
+
+    class EntrypointFinder:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == module_name:
+                return spec_from_file_location(fullname, source)
+            if fullname in packages:
+                directory = packages[fullname]
+                initializer = directory / "__init__.py"
+                if initializer.is_file():
+                    return spec_from_file_location(fullname, initializer)
+                spec = ModuleSpec(fullname, loader=None, is_package=True)
+                spec.submodule_search_locations = [str(directory)]
+                return spec
+            return None
+
+    finder = EntrypointFinder()
+    sys.meta_path.insert(0, finder)
+    try:
+        return import_module(module_name)
+    except ImportError as exc:
+        for package_name in colliding_packages:
+            if exc.name and (
+                exc.name == package_name or exc.name.startswith(package_name + ".")
+            ):
+                raise ImportError(
+                    f"Plugin package {package_name!r} conflicts with an imported Python module. "
+                    "Use relative imports within the plugin package or rename it.",
+                    name=exc.name,
+                ) from exc
+        raise
+    finally:
+        sys.meta_path.remove(finder)
 
 
 @wit.guest
@@ -237,15 +325,7 @@ class WitWorldImpl(wit.WorldExports):
                     _COMMAND_HANDLERS[command_id](sender, server, args)
                 )
             except Exception as e:
-                if hasattr(e, "value") and isinstance(
-                    e.value,
-                    (
-                        command.CommandError_InvalidConsumption,
-                        command.CommandError_InvalidRequirement,
-                        command.CommandError_PermissionDenied,
-                        command.CommandError_CommandFailed,
-                    ),
-                ):
+                if _is_command_error(e):
                     raise e
                 raise Err(
                     command.CommandError_CommandFailed(

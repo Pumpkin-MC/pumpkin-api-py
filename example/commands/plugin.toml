@@ -1,0 +1,5 @@
+name = "WarpExample"
+version = "1.0.0"
+author = "you"
+description = "Example of grouped commands and permission management."
+permissions = ["fs.write.data"]
