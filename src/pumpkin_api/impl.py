@@ -223,12 +223,14 @@ def _load_entrypoint(module_name, source):
     directories = [package_directory, *package_directory.parents]
     directories = reversed(directories[:len(parts) - 1])
     packages = {}
+    colliding_packages = []
     qualified_name = ""
     for part, directory in zip(parts[:-1], directories):
         name = qualified_name + part
         if name in sys.modules and str(directory) not in getattr(
             sys.modules[name], "__path__", ()
         ):
+            colliding_packages.append(name)
             name = qualified_name + f"_pumpkin_entrypoint_{part}"
             while name in sys.modules:
                 name += "_"
@@ -240,6 +242,8 @@ def _load_entrypoint(module_name, source):
         loaded = sys.modules[module_name]
         if getattr(loaded, "__file__", None) == str(source):
             return loaded
+        if source.name == "__init__.py":
+            colliding_packages.append(module_name)
         module_name = qualified_name + f"_pumpkin_entrypoint_{parts[-1]}"
         while module_name in sys.modules:
             module_name += "_"
@@ -262,6 +266,17 @@ def _load_entrypoint(module_name, source):
     sys.meta_path.insert(0, finder)
     try:
         return import_module(module_name)
+    except ImportError as exc:
+        for package_name in colliding_packages:
+            if exc.name and (
+                exc.name == package_name or exc.name.startswith(package_name + ".")
+            ):
+                raise ImportError(
+                    f"Plugin package {package_name!r} conflicts with an imported Python module. "
+                    "Use relative imports within the plugin package or rename it.",
+                    name=exc.name,
+                ) from exc
+        raise
     finally:
         sys.meta_path.remove(finder)
 
