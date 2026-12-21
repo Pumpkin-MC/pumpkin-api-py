@@ -250,10 +250,10 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         async def on_unload(ctx):
             self.assertIsInstance(ctx, simple.Context)
-            self.assertEqual(ctx.data_folder, Path("plugins/test-plugin"))
+            self.assertEqual(ctx.data_folder, Path("data"))
             called.append("unload")
 
-        self.ctx.get_data_folder.return_value = "plugins/test-plugin"
+        self.ctx.get_data_folder.return_value = "data"
         self.register(on_load=on_load, on_unload=on_unload)
         with patch.object(simple.logging, "log") as log:
             await self.world.on_load(self.ctx)
