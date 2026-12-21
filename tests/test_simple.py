@@ -164,6 +164,26 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(Path(imported.__file__).resolve(), package / "entry.py")
                 self.assertIs(sys.modules[package_name], cached)
 
+    def test_cached_parent_absolute_import_has_actionable_error(self):
+        package = self.root / "pathlib"
+        package.mkdir()
+        (package / "__init__.py").touch()
+        (package / "plugin_helper.py").touch()
+        cached = sys.modules["pathlib"]
+        for filename in ("entry.py", "__init__.py"):
+            self.manifest.write_text(f'entrypoint = "pathlib/{filename}"\n', encoding="utf-8")
+            for statement in ("import pathlib.plugin_helper", "from pathlib import plugin_helper"):
+                with self.subTest(filename=filename, statement=statement):
+                    (package / filename).write_text(statement + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(ImportError, r"pathlib.*relative imports.*rename"):
+                        self.build()
+                    self.assertIs(sys.modules["pathlib"], cached)
+
+        (package / "__init__.py").write_text("import missing_plugin_dependency\n", encoding="utf-8")
+        with self.assertRaises(ModuleNotFoundError) as error:
+            self.build()
+        self.assertEqual(error.exception.name, "missing_plugin_dependency")
+
     def test_entrypoint_named_after_parent_package(self):
         package = self.root / "same_name"
         package.mkdir()
