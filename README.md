@@ -1,41 +1,16 @@
 # Pumpkin Plugin API for Python
 
-This package provides everything needed to write a Pumpkin server plugin compiled to WebAssembly using Python.
-
-## Quick start
-
-1. Install `pumpkin-api-py`:
+Write [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) server plugins in Python
+and compile them to WebAssembly.
 
 ```bash
 pip install pumpkin-api-py
 ```
 
-2. Create your plugin (`main.py`):
+Use plain functions with a `plugin.toml` file, or write a class-based plugin.
+See the [Python quick start](https://docs.pumpkinmc.org/plugin-dev/python/quick-start)
+to create and build your first plugin.
 
-```python
-from pumpkin_api import Plugin, context, logging, metadata, register_plugin
-
-PluginMetadata = metadata.PluginMetadata
-
-class MyPlugin(Plugin):
-    def metadata(self) -> PluginMetadata:
-        return PluginMetadata(
-            name="my-python-plugin",
-            version="0.1.0",
-            authors=["you"],
-            description="An example python plugin.",
-            dependencies=[],
-            permissions=[]
-        )
-
-    def on_load(self, ctx: context.Context) -> None:
-        logging.log(logging.Level.INFO, "Python plugin loaded!")
-
-register_plugin(MyPlugin)
-```
-
-3. Build your plugin into a WebAssembly component:
-
-```bash
-pumpkin-plugin-build main -o my_plugin.wasm
-```
+Use unique package names for your plugin. If a plugin package shares a name with
+an already imported Python module, use relative imports to access the plugin's
+own modules. Absolute imports of that package name refer to the imported module.
