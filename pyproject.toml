@@ -6,7 +6,7 @@ authors = [{ name = "alex" }]
 license = "MIT OR Apache-2.0"
 dependencies = ["componentize-py==0.26.0"]
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 
 [project.urls]
 Homepage = "https://github.com/Pumpkin-MC/pumpkin-api-py"
